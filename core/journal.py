@@ -79,6 +79,17 @@ def last_heading_date(text: str) -> str:
     return dates[-1] if dates else ""
 
 
+def content_date(name: str, text: str) -> str:
+    """这篇日记“记到哪一天”：文件名日期与正文小标题日期里较大的那个。
+
+    选“最近一篇”必须看这个，不能看 frontmatter 的 updated：整理记忆会重写
+    旧日记、把 updated 刷成当前时间，按 updated 选会让旧日记永远排在前面，
+    后续每天的流水都追加到那一篇里。没有日期可用时返回空串。
+    """
+    days = [date for date in (journal_date(name), last_heading_date(text)) if date]
+    return max(days) if days else ""
+
+
 def _updated_date(updated: float) -> str:
     if updated <= 0:
         return ""

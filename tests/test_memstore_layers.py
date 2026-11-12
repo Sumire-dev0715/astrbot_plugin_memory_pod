@@ -101,6 +101,64 @@ def test_journal_older_than_seven_days_starts_new_file(tmp_path):
     assert second.file != first.file
 
 
+def _seed_journal(store, day: str, text: str, written: float) -> str:
+    """造一篇日期为 day、最后写入时间为 written 的日记，返回文件名。"""
+    name = f"journal-{day}.md"
+    run(store.write(name, thing(f"journal-{day}", body=f"## {day}\n\n{text}", mem_type="journal"), now=written))
+    return name
+
+
+def test_journal_picks_latest_by_content_date_not_updated(tmp_path):
+    """整理记忆会重写旧日记、刷新 updated（PLAN 3.12）；选最近一篇不能看它。"""
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    old_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 20 * 86400))
+    new_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
+    old = _seed_journal(store, old_day, "旧流水", NOW - 20 * 86400)
+    new = _seed_journal(store, new_day, "昨天的流水", NOW - 86400)
+    # 整理把旧日记的 updated 刷成当前时间
+    run(store.edit(old, "", "\n\n整理改写", mode="append", now=NOW))
+
+    report = run(store.write_journal("今天的流水", now=NOW))
+    assert report.ok and not report.new
+    assert report.file == new, "应当追加到内容日期最新的一篇，而不是 updated 被刷新的旧日记"
+    content = run(store.read(new))
+    assert "今天的流水" in content
+
+
+def test_journal_stale_content_starts_new_file_even_if_updated_is_fresh(tmp_path):
+    """updated 被整理刷新过，但日记记的已经是十天前：照样另开一篇。"""
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    old_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 10 * 86400))
+    old = _seed_journal(store, old_day, "十天前的流水", NOW - 10 * 86400)
+    run(store.edit(old, "", "\n\n整理改写", mode="append", now=NOW))
+
+    today = time.strftime("%Y-%m-%d", time.localtime(NOW))
+    report = run(store.write_journal("今天的流水", now=NOW))
+    assert report.ok and report.new
+    assert report.file == f"journal-{today}.md"
+
+
+def test_journal_heading_date_beats_file_name(tmp_path):
+    """文件名日期旧、正文小标题更新时，按小标题算出“记到哪一天”。"""
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    file_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 20 * 86400))
+    last_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
+    name = f"journal-{file_day}.md"
+    body = f"## {file_day}\n\n旧流水\n\n## {last_day}\n\n补记的流水"
+    run(store.write(name, thing(f"journal-{file_day}", body=body, mem_type="journal"), now=NOW - 86400))
+
+    report = run(store.write_journal("今天的流水", now=NOW))
+    assert report.ok and not report.new
+    assert report.file == name
+
+
+def test_content_date_takes_the_later_of_name_and_heading():
+    assert pkg_journal.content_date("journal-2026-10-29.md", "## 2026-10-29\n\n## 2026-11-12") == "2026-11-12"
+    assert pkg_journal.content_date("journal-2026-10-29.md", "## 2026-10-28") == "2026-10-29"
+    assert pkg_journal.content_date("笔记.md", "## 2026-11-12") == "2026-11-12"
+    assert pkg_journal.content_date("笔记.md", "没有日期") == ""
+
+
 def test_journal_same_day_duplicate_gets_serial(tmp_path):
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
     date = time.strftime("%Y-%m-%d", time.localtime(NOW))

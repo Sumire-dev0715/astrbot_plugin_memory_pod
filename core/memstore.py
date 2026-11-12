@@ -1072,20 +1072,30 @@ class ScopeStore:
             if journal.is_journal(header.file, header.type)
         ]
         latest = None
+        latest_day = ""
         if journals:
+            days = await asyncio.to_thread(self._journal_content_days, journals)
+            # 按“记到哪一天”选最近一篇，不看 updated：整理记忆重写旧日记会
+            # 把 updated 刷成当前时间，按它选会让流水一直追加到旧篇里
             latest = max(
                 journals,
                 key=lambda header: (
+                    days.get(header.file, ""),
                     header.updated,
                     header.mtime,
-                    journal.journal_date(header.file),
                     header.file,
                 ),
             )
+            latest_day = days.get(latest.file, "")
         if latest is not None:
             content = await self.read(latest.file) or ""
             body_chars = len(parse_memory(content).body)
-            age_seconds = now - latest.updated if latest.updated else None
+            if latest_day:
+                # 最后一次记录的那一天结束之后过了多久：日记的“新旧”由它决定
+                last_moment = time.mktime(time.strptime(latest_day, "%Y-%m-%d")) + 86400.0
+                age_seconds = now - last_moment
+            else:
+                age_seconds = now - latest.updated if latest.updated else None
             heading_cost = (
                 0
                 if journal.last_heading_date(content) == date
@@ -1136,6 +1146,23 @@ class ScopeStore:
         report.file = name
         report.new = report.ok
         return report
+
+    def _journal_content_days(self, headers: list[MemoryHeader]) -> dict[str, str]:
+        """每篇日记“记到哪一天”（文件名日期与最后一个小标题日期取大）。
+
+        读不出来的日记当作没有日期，让它排在后面；写入时自然不会被选中。
+        """
+        days: dict[str, str] = {}
+        for header in headers:
+            text = ""
+            try:
+                text = (self.root / header.file).read_text("utf-8")
+            except (OSError, UnicodeDecodeError):
+                pass
+            day = journal.content_date(header.file, text)
+            if day:
+                days[header.file] = day
+        return days
 
     def _new_journal_name(self, now: float) -> str:
         """新日记文件名：journal-<日期>.md；同一天重名时依次加 -2、-3…"""
