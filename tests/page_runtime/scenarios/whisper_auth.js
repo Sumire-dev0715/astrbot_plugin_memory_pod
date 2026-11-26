@@ -86,20 +86,16 @@ function stateTag(p) {
   await until(() => !$(".overlay"), "关闭移动弹窗");
 
   section("W5 没有悄悄话的私聊显示为无");
-  const copied = await backend("/migrate/scope", {
-    from: { scope: "whisper", key: privateKey },
-    to: { scope: "whisper", umo: "Bot-A:FriendMessage:10002" },
-    files: ["health.md"],
-    mode: "copy",
-    dryRun: false,
-  });
-  assert(copied.status === "ok", "造第二段私聊: " + JSON.stringify(copied).slice(0, 160));
+  // 造一段没有悄悄话内容的私聊登记（不往「无」的会话里放内容）
+  const emptyKey = "Bot-A_FriendMessage_10002-00000000";
+  const noted = await backend("/whisper/remark", { key: emptyKey, remark: "小刚" });
+  assert(noted.status === "ok", "登记第二段私聊: " + JSON.stringify(noted).slice(0, 160));
   click($(".topbar-actions button"));
   await sleep(300);
   await openAuth(p);
   await until(() => authRows(p).length === 2, "两个私聊对象");
   rows = authRows(p);
-  const emptyRow = rows.find((el) => /10002/.test(text(el)));
+  const emptyRow = rows.find((el) => /小刚/.test(text(el)));
   assert(emptyRow, "新的私聊对象出现在列表里");
   const emptyTag = p.text(emptyRow.querySelector(".tag"));
   assert(emptyTag === "无", "没有悄悄话显示为无: " + emptyTag);

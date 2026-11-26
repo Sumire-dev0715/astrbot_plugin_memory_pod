@@ -238,3 +238,131 @@ def test_readonly_still_reads_recalls_and_pins_opening(tmp_path):
         plugin._recall_message(event, event.unified_msg_origin, "睡得不好", rt)
     )
     assert recall_block and "最近睡得不好" in recall_block
+
+
+@pytest.mark.parametrize("state", [STATE_READONLY, STATE_NONE])
+def test_whisper_grant_does_not_block_notebook_board_or_notebook_journal(
+    tmp_path, state
+):
+    """授权只管悄悄话：私聊里小本本、留言板与写进小本本的日记照常可写。"""
+    plugin = make_plugin(tmp_path)
+    event = private_event(admin=True)
+    grant(plugin, state)
+
+    assert "已写入 notebook/note.md" in run(
+        plugin.memory_write(event, "notebook", "note.md", "note", "摘要", "小本本正文")
+    )
+    assert "已修改 notebook/note.md" in run(
+        plugin.memory_edit(event, "notebook", "note.md", "append", "", "补充")
+    )
+    assert "已写日记 notebook/" in run(
+        plugin.memory_edit(event, "notebook", "journal", "append", "", "日记正文")
+    )
+    assert "已写入 board/notice.md" in run(
+        plugin.memory_write(event, "board", "notice.md", "note", "告示", "公告正文")
+    )
+    # 同一事件写悄悄话仍按状态拒绝
+    label = "只读" if state == STATE_READONLY else "无"
+    assert f"「{label}」" in run(
+        plugin.memory_write(event, "whisper", "secret.md", "note", "摘要", "正文")
+    )
+    # 只有悄悄话那次留下拒绝审计
+    assert len(denied_rows(whisper(plugin, event))) == 1
+    assert not denied_rows(plugin._store.notebook_scope("Bot-A"))
+
+
+def test_production_default_none_still_allows_notebook_and_board(tmp_path):
+    """生产默认「无」时，私聊里的小本本、留言板与日记不受影响（回归）。"""
+    plugin = make_plugin(tmp_path, whisper_default=STATE_NONE)
+    event = private_event(admin=True)
+
+    assert "已写入 notebook/note.md" in run(
+        plugin.memory_write(event, "notebook", "note.md", "note", "摘要", "小本本正文")
+    )
+    assert "已写日记 notebook/" in run(
+        plugin.memory_edit(event, "notebook", "journal", "append", "", "日记正文")
+    )
+    assert "已写入 board/notice.md" in run(
+        plugin.memory_write(event, "board", "notice.md", "note", "告示", "公告正文")
+    )
+    receipt = run(
+        plugin.memory_write(event, "whisper", "secret.md", "note", "摘要", "正文")
+    )
+    assert "「无」" in receipt and "小本本" in receipt
+    assert not plugin._store.whisper_scope(
+        pkg_memstore.safe_key(PRIVATE_UMO)
+    ).exists("secret.md")
+
+
+def test_grants_are_per_bot_for_the_same_person(tmp_path):
+    """同一个 QQ 号在两台机器人上互不影响（授权按机器人 + 对方记）。"""
+    plugin = make_plugin(tmp_path, whisper_default=STATE_NONE)
+    event_a = FakeEvent("Bot-A", "10001")
+    event_b = FakeEvent("Bot-B", "10001")
+    grant(plugin, STATE_ON, platform="Bot-A")
+
+    assert "已写入 whisper/secret.md" in run(
+        plugin.memory_write(event_a, "whisper", "secret.md", "note", "摘要", "A 的悄悄话")
+    )
+    assert "「无」" in run(
+        plugin.memory_write(event_b, "whisper", "secret.md", "note", "摘要", "B 的悄悄话")
+    )
+    assert not whisper(plugin, event_b).exists("secret.md")
+
+
+def test_whisper_key_is_private_session_target_not_sender_id(tmp_path):
+    """授权键取事件 UMO 里的对方 ID；webchat 这类会话 ID 不等于发送者 ID 的平台也能对上。"""
+    plugin = make_plugin(tmp_path, whisper_default=STATE_NONE)
+    umo = "webchat:FriendMessage:webchat!alice!cid"
+    event = FakeEvent("webchat", "alice", umo=umo)
+    grant(plugin, STATE_ON, platform="webchat", target="webchat!alice!cid")
+
+    assert "已写入 whisper/secret.md" in run(
+        plugin.memory_write(event, "whisper", "secret.md", "note", "摘要", "正文")
+    )
+
+    # 按发送者 ID（alice）记的授权不是这段私聊的键
+    grant(plugin, STATE_NONE, platform="webchat", target="webchat!alice!cid")
+    grant(plugin, STATE_ON, platform="webchat", target="alice")
+    assert "「无」" in run(
+        plugin.memory_write(event, "whisper", "other.md", "note", "摘要", "正文")
+    )
+
+
+def test_denied_audit_does_not_contain_content(tmp_path):
+    """拒绝审计只记文件与原因，不把尝试写入的正文带进去。"""
+    import json
+
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    grant(plugin, STATE_NONE)
+    secret = "审计里绝不能出现的合成正文"
+    run(plugin.memory_write(event, "whisper", "secret.md", "note", "摘要", secret))
+    rows = denied_rows(whisper(plugin, event))
+    assert rows
+    assert secret not in json.dumps(rows, ensure_ascii=False)
+    assert "悄悄话" in rows[-1]["reason"]
+
+
+def test_readonly_can_still_restore_a_forgotten_whisper_memory(tmp_path):
+    """只读时读一条已遗忘的悄悄话仍会恢复在册：这是读路径，正文不变。"""
+    import os
+    import time
+
+    plugin = make_plugin(tmp_path, enable_forgetting=True, forget_after_days=1)
+    event = private_event()
+    store = whisper(plugin, event)
+    store.root.mkdir(parents=True, exist_ok=True)
+    path = store.root / "health.md"
+    path.write_text(thing("health", body="以前写下的健康情况"), "utf-8")
+    old = time.time() - 10 * 86400
+    os.utime(path, (old, old))
+    run(store.forget_stale(86400.0))
+    assert store.has_forgotten("health.md")
+    grant(plugin, STATE_READONLY)
+
+    receipt = run(plugin.memory_read(event, "whisper", "health.md"))
+    assert "以前写下的健康情况" in receipt
+    assert "恢复在册" in receipt
+    assert store.exists("health.md")
+    assert not denied_rows(store)

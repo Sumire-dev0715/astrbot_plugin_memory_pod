@@ -8,10 +8,10 @@
 - 开头块外壳与召回块外壳（块首数据声明、标题与标记，不含具体记忆正文）。
 
 `chat_total` = 记忆规范 + 工具完整 schema（模型实际收到的口径，验收线
-2400 字）。3.8.8 把开头块里的说明也算进聊天侧，所以另给
-`chat_side_total` = chat_total + 开头块外壳 + 召回块外壳；3.13.1 起两条
-验收线都放到 2400 字，`within_limit` 同时检查两者，任何一个超出都会让
-脚本返回 1。
+2000 字）。3.8.8 把开头块里的说明也算进聊天侧，所以另给
+`chat_side_total` = chat_total + 开头块外壳 + 召回块外壳；3.13.1 起
+`chat_side_total` 的验收线放到 2400 字，`chat_total` 仍是 2000 字，
+`within_limit` 同时检查两者，任何一个超出都会让脚本返回 1。
 
 用法：
     python scripts/prompt_sizes.py --json
@@ -32,9 +32,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.eval import astrbot_stub  # noqa: E402
 
-# PLAN 3.13.1：聊天侧上限从 2000 放宽到 2400。开头块里新增的悄悄话状态
-# 段也占固定文本，算在 chat_side_total 里。
-CHAT_LIMIT = 2400
+# PLAN 3.13.1：只把含开头块/召回块外壳的 chat_side_total 从 2000 放宽到
+# 2400；chat_total 仍是 3.8.8 的 2000。开头块里新增的悄悄话状态段算在
+# chat_side_total 里。
+CHAT_LIMIT = 2000
+CHAT_SIDE_LIMIT = 2400
 
 _ARGS_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*:\s*(.*)$")
 _TYPE_MAP = {"string": "string", "int": "integer", "bool": "boolean", "float": "number"}
@@ -191,8 +193,9 @@ def collect_sizes(
         "chat_total": chat_total,
         "chat_side_total": chat_side_total,
         "within_limit": chat_total <= CHAT_LIMIT
-        and chat_side_total <= CHAT_LIMIT,
+        and chat_side_total <= CHAT_SIDE_LIMIT,
         "limit": CHAT_LIMIT,
+        "side_limit": CHAT_SIDE_LIMIT,
     }
 
 
@@ -221,7 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"加上开头块与召回块外壳 chat_side_total："
             f"{sizes['chat_side_total']} 字"
-            f"（{'通过' if sizes['within_limit'] else '超出'}）"
+            f"（上限 {sizes['side_limit']}，"
+            f"{'通过' if sizes['chat_side_total'] <= sizes['side_limit'] else '超出'}）"
         )
     return 0 if sizes["within_limit"] else 1
 

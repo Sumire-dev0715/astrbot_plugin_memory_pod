@@ -6,6 +6,7 @@ import json
 
 from support import (
     FakeContext,
+    FakeEvent,
     main,
     pkg_memstore,
     pkg_registry,
@@ -157,3 +158,100 @@ def test_unknown_state_is_rejected(tmp_path):
         pass
     else:  # pragma: no cover - 跑到这里说明校验丢了
         raise AssertionError("未知状态没有被拒绝")
+
+
+def test_state_does_not_read_the_file_after_construction(tmp_path):
+    """构造时读一次状态文件；之后 state() 只查内存，不在事件循环里读盘。"""
+    path = tmp_path / "state" / pkg_whisper_state.FILENAME
+    grants = pkg_whisper_state.WhisperGrants(path)
+    assert grants.set_state("Bot-A", "10001", pkg_whisper_state.STATE_ON)
+    path.unlink()
+    assert (
+        grants.state("Bot-A", "10001") == pkg_whisper_state.STATE_ON
+    )
+
+
+def test_resolve_private_key_recovers_non_ascii_platform():
+    """目录名还原不出真平台时，用候选平台 ID 核对哈希。"""
+    umo = "Bot-深海小鲸:FriendMessage:10001"
+    key = pkg_memstore.safe_key(umo)
+    assert pkg_registry.resolve_private_key(key, []) == (
+        "",
+        pkg_registry.KIND_PRIVATE,
+        "10001",
+    )
+    assert pkg_registry.resolve_private_key(key, ["Bot-A", "Bot-深海小鲸"]) == (
+        "Bot-深海小鲸",
+        pkg_registry.KIND_PRIVATE,
+        "10001",
+    )
+
+
+def test_migrate_resolves_non_ascii_platform_from_config(tmp_path, monkeypatch):
+    """旧目录没有登记记录时，用 AstrBot 配置里的真实平台 ID 还原并记为只读。"""
+    base = tmp_path / "data"
+    umo = "Bot-深海小鲸:FriendMessage:10001"
+    _seed_whisper(base, umo)
+    monkeypatch.setattr(
+        main.MemoryPodPlugin,
+        "_astrbot_config",
+        lambda self, umo=None: {"platform": [{"id": "Bot-深海小鲸"}]},
+    )
+    plugin = _load_plugin(monkeypatch, base)
+    assert (
+        plugin._whisper_grants.state("Bot-深海小鲸", "10001")
+        == pkg_whisper_state.STATE_READONLY
+    )
+    payload = json.loads(plugin._whisper_grants.path.read_text("utf-8"))
+    assert payload["bots"] == {"Bot-深海小鲸": {"10001": "readonly"}}
+
+
+def test_migrate_skips_unrecoverable_legacy_identity(tmp_path, monkeypatch):
+    """平台名和对方 ID 都含非 ASCII 时还原不出来：跳过，不写猜出来的平台。"""
+    base = tmp_path / "data"
+    umo = "Bot-深海小鲸:FriendMessage:用户甲"
+    _seed_whisper(base, umo)
+    monkeypatch.setattr(
+        main.MemoryPodPlugin,
+        "_astrbot_config",
+        lambda self, umo=None: {"platform": [{"id": "Bot-深海小鲸"}]},
+    )
+    plugin = _load_plugin(monkeypatch, base)
+    payload = json.loads(plugin._whisper_grants.path.read_text("utf-8"))
+    assert payload["bots"] == {}
+    assert (
+        plugin._whisper_grants.state("Bot-深海小鲸", "用户甲")
+        == pkg_whisper_state.STATE_NONE
+    )
+
+
+def test_first_message_migrates_unrecoverable_legacy_dir(tmp_path, monkeypatch):
+    """加载时还原不出身份的旧目录，第一次收到消息时补记为只读。"""
+    base = tmp_path / "data"
+    umo = "Bot-深海小鲸:FriendMessage:用户甲"
+    _seed_whisper(base, umo)
+    monkeypatch.setattr(
+        main.MemoryPodPlugin,
+        "_astrbot_config",
+        lambda self, umo=None: {"platform": [{"id": "Bot-深海小鲸"}]},
+    )
+    plugin = _load_plugin(monkeypatch, base)
+    assert plugin._whisper_grants.state("Bot-深海小鲸", "用户甲") == "none"
+
+    event = FakeEvent("Bot-深海小鲸", "用户甲", umo=umo)
+    assert (
+        plugin._whisper_grant_state(event) == pkg_whisper_state.STATE_READONLY
+    )
+    assert (
+        plugin._whisper_grants.state("Bot-深海小鲸", "用户甲")
+        == pkg_whisper_state.STATE_READONLY
+    )
+
+
+def test_first_message_without_content_stays_none(tmp_path, monkeypatch):
+    """没登记过也没有悄悄话内容的私聊，第一句话不会凭空变成只读。"""
+    base = tmp_path / "data"
+    plugin = _load_plugin(monkeypatch, base)
+    event = FakeEvent("Bot-A", "10001", umo="Bot-A:FriendMessage:10001")
+    assert plugin._whisper_grant_state(event) == pkg_whisper_state.STATE_NONE
+    assert not plugin._whisper_grants.has_entry("Bot-A", "10001")

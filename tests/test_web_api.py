@@ -1285,3 +1285,37 @@ def test_file_detail_origin_does_not_borrow_unrelated_audit_group(tmp_path):
     origins = raw(route(dashboard, "file_detail"))["origin"]
     assert origins and "group" not in origins[0]
     assert "另一个合成群" not in json.dumps(origins, ensure_ascii=False)
+
+
+def test_whisper_grant_uses_private_session_target(tmp_path):
+    """授权键取会话的对方 ID，不是发送者 ID：webchat 这类平台也能对上运行时。"""
+    plugin, dashboard = setup(tmp_path)
+    umo = "webchat:FriendMessage:webchat!alice!cid"
+    key = pkg_memstore.safe_key(umo)
+    plugin._registry.touch(key, umo, name="alice")
+    body({"key": key, "state": "on"})
+    result = route(dashboard, "whisper_grant")
+    assert result["status"] == "ok", result
+    assert plugin._whisper_grants.state("webchat", "webchat!alice!cid") == "on"
+    assert plugin._whisper_grants.state("webchat", "alice") == "none"
+
+
+def test_overview_resolves_legacy_non_ascii_platform(tmp_path):
+    """旧悄悄话目录没有登记记录时，总览也要列出真实平台并显示授权状态。"""
+    plugin, dashboard = setup(tmp_path)
+    plugin.platform_ids = lambda: ["Bot-深海小鲸"]
+    umo = "Bot-深海小鲸:FriendMessage:10001"
+    key = pkg_memstore.safe_key(umo)
+    call(
+        plugin._store.whisper_scope_by_key(key).write(
+            "health.md", thing("health", body="旧悄悄话")
+        )
+    )
+    plugin._whisper_grants.set_state(
+        "Bot-深海小鲸", "10001", pkg_whisper_state.STATE_READONLY
+    )
+    data = raw(route(dashboard, "overview"))
+    item = next(item for item in data["whispers"] if item["key"] == key)
+    assert item["platform"] == "Bot-深海小鲸"
+    assert item["target"] == "10001"
+    assert item["whisperState"] == "readonly"

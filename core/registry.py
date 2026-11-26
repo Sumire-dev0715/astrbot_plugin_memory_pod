@@ -17,6 +17,7 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -69,6 +70,33 @@ def umo_from_key(key: str) -> str:
     if not match:
         return ""
     return ":".join(match.group("platform", "type", "target"))
+
+
+def resolve_private_key(
+    key: str, platforms: Iterable[str] = ()
+) -> tuple[str, str, str]:
+    """把悄悄话目录名还原成 (平台, 会话类型, 对方 ID)。
+
+    目录名里的非 ASCII 字符被 safe_key 换成下划线、再追加一段哈希，光看
+    目录名还原不出真平台（"Bot-深海小鲸" 会变成 "Bot-____"）。先按固定
+    格式拼回 UMO 并用 safe_key 核对哈希；核对不上时，用 ``platforms``
+    （当前配置里的机器人平台 ID）逐个与还原出的会话 ID 拼回去比哈希。
+    都对不上返回空平台，调用方按无法识别处理，不能拿猜出来的平台写授权。
+    """
+    from .memstore import safe_key
+
+    platform, kind, target = guess_from_key(key)
+    umo = umo_from_key(key)
+    if umo and safe_key(umo) == key:
+        return platform, kind, target
+    if kind == KIND_PRIVATE and target:
+        for candidate in platforms:
+            candidate = str(candidate or "").strip()
+            if not candidate:
+                continue
+            if safe_key(f"{candidate}:FriendMessage:{target}") == key:
+                return candidate, kind, target
+    return "", kind, target
 
 
 def _clip(value) -> str:

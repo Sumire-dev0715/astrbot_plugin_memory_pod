@@ -37,9 +37,11 @@ def test_collect_sizes_has_required_fields():
     assert sizes["index_shell"] > 0
     assert sizes["recall_shell"] > 0
     assert sizes["within_limit"] is True
-    # 3.13.1：两条验收线都从 2000 放宽到 2400
-    assert sizes["chat_total"] <= 2400
+    # 3.13.1：只把 chat_side_total 的验收线放宽到 2400，chat_total 仍是 2000
+    assert sizes["chat_total"] <= 2000
     assert sizes["chat_side_total"] <= 2400
+    assert sizes["limit"] == 2000
+    assert sizes["side_limit"] == 2400
     assert "background_prompt" not in sizes
     # AstrBot 的 description 包含短描述与长描述，不能只量第一段
     assert sizes["tools"]["memory_write"]["description"] > 38
@@ -63,6 +65,7 @@ def test_cli_json_output():
     )
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    assert payload["chat_total"] <= 2400
+    assert payload["chat_total"] <= 2000
     assert payload["chat_side_total"] <= 2400
+    assert payload["side_limit"] == 2400
     assert payload["within_limit"] is True

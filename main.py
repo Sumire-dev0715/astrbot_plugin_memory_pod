@@ -650,28 +650,35 @@ class MemoryPodPlugin(Star):
         return self._store.whisper_scope(memstore.safe_key(umo))
 
     def _whisper_grant_seeds(self) -> list[tuple[str, str]]:
-        """已有悄悄话数据的私聊对象 (平台 ID, 对方 QQ)，供一次性迁移使用。
+        """已有悄悄话数据的私聊对象 (平台 ID, 对方 ID)，供一次性迁移使用。
 
-        只认私聊：群聊的悄悄话不参与授权。目录名没有登记记录时按固定
-        格式还原平台与会话 ID；还原不出来的旧目录跳过，不猜。
+        只认私聊：群聊的悄悄话不参与授权。登记记录里的平台与对方 ID 最
+        可信；没有登记记录的旧目录按目录名还原，并用当前配置里的平台 ID
+        核对哈希（平台名里的非 ASCII 字符在目录名里被替换过）。还原不出
+        来的旧目录跳过并记日志，绝不拿猜出来的平台写授权。
         """
         records = self._registry.all()
+        candidates = self._configured_platform_ids()
         seeds: list[tuple[str, str]] = []
         seen: set[tuple[str, str]] = set()
         for key in self._store.whisper_keys():
+            store = self._store.whisper_scope_by_key(key)
+            if store is None:
+                continue
+            if not store.list_files() and not store.forgotten_files():
+                continue
             record = records.get(key)
-            platform, kind, target = registry.guess_from_key(key)
+            platform, kind, target = registry.resolve_private_key(key, candidates)
             if record is not None:
                 platform = record.platform or platform
                 if record.kind != registry.KIND_OTHER:
                     kind = record.kind
                 target = record.target or target
             if kind != registry.KIND_PRIVATE or not platform or not target:
-                continue
-            store = self._store.whisper_scope_by_key(key)
-            if store is None:
-                continue
-            if not store.list_files() and not store.forgotten_files():
+                logger.warning(
+                    LOG_PREFIX
+                    + f"悄悄话授权迁移：无法识别旧目录 {key} 的平台或对方，跳过"
+                )
                 continue
             pair = (platform, target)
             if pair not in seen:
@@ -679,19 +686,57 @@ class MemoryPodPlugin(Star):
                 seeds.append(pair)
         return seeds
 
+    def _configured_platform_ids(self) -> list[str]:
+        """可用的机器人平台 ID：已加载的适配器 + AstrBot 配置里的 platform 段。
+
+        插件加载发生在平台适配器初始化之前，platform_ids() 这时是空的；
+        配置里的 platform 段已经可用，用它补上，供旧悄悄话目录按哈希还原
+        真实平台名（如 "Bot-深海小鲸"）。
+        """
+        ids = list(self.platform_ids())
+        section = self._astrbot_config().get("platform")
+        if not isinstance(section, list):
+            return ids
+        for item in section:
+            if not isinstance(item, dict):
+                continue
+            platform_id = str(item.get("id") or "").strip()
+            if platform_id and platform_id not in ids:
+                ids.append(platform_id)
+        return ids
+
     def _whisper_grant_state(self, event: AstrMessageEvent) -> str:
         """当前私聊对象的悄悄话状态；群聊返回空串（群聊不受授权限制）。
 
-        事件里取不到机器人或对方 ID 时按「无」处理：宁可拒绝写入，也不能
-        在身份不明时把私密内容写进某段悄悄话。
+        身份取事件 UMO 里的「平台 + 对方 ID」：QQ 私聊的对方 ID 就是 QQ 号。
+        管理页、迁移与工具都按同一个键，避免 webchat 这类「会话 ID 不等于
+        发送者 ID」的平台上两边对不上。取不到身份时按「无」处理：宁可拒绝
+        写入，也不能在身份不明时把私密内容写进某段悄悄话。
         """
         umo = str(getattr(event, "unified_msg_origin", "") or "")
-        _, kind, _ = registry.parse_umo(umo)
+        platform, kind, target = registry.parse_umo(umo)
         if kind != registry.KIND_PRIVATE:
             return ""
-        sender_id, _ = self._sender_identity(event)
-        platform = self._event_actor(event) or self._platform_of(umo)
-        return self._whisper_grants.state(platform, sender_id)
+        if not platform:
+            platform = self._platform_of(umo)
+        state = self._whisper_grants.state(platform, target)
+        if state != whisper_state.STATE_NONE or self._whisper_grants.has_entry(
+            platform, target
+        ):
+            return state
+        # 旧目录在加载时可能还原不出身份（平台或对方含非 ASCII 字符），
+        # 第一次收到消息时补一次迁移：有悄悄话内容就记为只读并落盘。
+        # 没登记过、又没有内容的私聊保持「无」。
+        store = self._whisper_scope(umo)
+        if not store.list_files() and not store.forgotten_files():
+            return whisper_state.STATE_NONE
+        try:
+            self._whisper_grants.set_state(
+                platform, target, whisper_state.STATE_READONLY
+            )
+        except OSError as exc:
+            logger.warning(LOG_PREFIX + f"悄悄话授权补记失败：{exc}")
+        return whisper_state.STATE_READONLY
 
     def _scope_for(
         self, event: AstrMessageEvent, scope: str
@@ -2128,14 +2173,17 @@ class MemoryPodPlugin(Star):
         return ""
 
     async def _whisper_write_refusal(
-        self, event: AstrMessageEvent, file: str
+        self, event: AstrMessageEvent, scope: str, file: str
     ) -> str:
-        """私聊悄悄话不是「开」时拒绝写入；返回回执，允许写入返回空串。
+        """写悄悄话被授权规则拒绝时返回回执；允许写入返回空串。
 
-        管理员也不例外（PLAN 3.13.3）。拒绝也要进审计：只记哪个文件、
-        谁、为什么，不碰正文，也不留历史或回收站。「file=journal」同样
-        走这里——日记写进悄悄话也是写悄悄话。
+        只管 scope=whisper：小本本、留言板和写进小本本的日记不受悄悄话授权
+        影响（PLAN 3.13.3 只要求拒绝写悄悄话）。管理员也不例外。拒绝也要进
+        审计：只记哪个文件、谁、为什么，不碰正文，也不留历史或回收站。
+        「file=journal」同样走这里——日记写进悄悄话也是写悄悄话。
         """
+        if scope != memstore.SCOPE_WHISPER:
+            return ""
         state = self._whisper_grant_state(event)
         if state in ("", whisper_state.STATE_ON):
             return ""
@@ -2377,7 +2425,7 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
-        denied = await self._whisper_write_refusal(event, raw_file)
+        denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
             return denied
         if raw_file.lower() == writer.JOURNAL_TARGET:
@@ -2501,7 +2549,7 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
-        denied = await self._whisper_write_refusal(event, raw_file)
+        denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
             return denied
         is_journal = raw_file.lower() == writer.JOURNAL_TARGET
@@ -2587,7 +2635,7 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
-        denied = await self._whisper_write_refusal(event, raw_file)
+        denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
             return denied
         name = writer.normalize_file(raw_file)

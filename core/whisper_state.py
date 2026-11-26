@@ -1,7 +1,8 @@
 """悄悄话的按人授权（PLAN 3.13.3）。
 
-每个私聊对象有三种状态，按「机器人（平台 ID）+ 对方 QQ 号」记在插件
-数据目录的 ``state/whisper_grants.json``：
+每个私聊对象有三种状态，按「机器人（平台 ID）+ 对方 ID」记在插件
+数据目录的 ``state/whisper_grants.json``；QQ 私聊的对方 ID 就是 QQ 号，
+其他平台取私聊会话里的对方标识，管理页、迁移与工具用的是同一个键：
 
 - 开（on）：读写照旧；
 - 只读（readonly）：写入权限已经关掉，但以前写下的悄悄话还能读、会被召回，
@@ -12,7 +13,8 @@
 或关闭；关闭时还有内容就记为只读，没有内容就记为无。
 
 生产环境的默认状态是「无」。插件加载时把加载前就已有悄悄话数据的私聊
-对象一次性迁移为「只读」（``migrate``），之后不再自动改动用户的选择。
+对象一次性迁移为「只读」（``migrate``），之后不再自动改动用户的选择；
+加载时还原不出身份的旧目录，在第一次收到消息时由插件补记一次。
 文件写入是原子替换；状态缓存在内存里，``state()`` 可以在事件循环里直接
 调用。
 """
@@ -72,6 +74,9 @@ class WhisperGrants:
         # 管理页在工作线程里写，事件循环里读；共用一把可重入锁
         self._lock = threading.RLock()
         self._data: dict | None = None
+        # 构造时就把状态文件读进内存：之后 state() 在事件循环里只查内存，
+        # 不会因为第一次查询而同步读盘、等管理页在工作线程里的写锁
+        self._load()
 
     # ------------------------------------------------------------ 读写
 
@@ -138,6 +143,14 @@ class WhisperGrants:
     def migrated(self) -> bool:
         """一次性迁移是否已经做过。"""
         return bool(self._load()[_MIGRATED])
+
+    def has_entry(self, platform: str, target: str) -> bool:
+        """这个私聊对象有没有明确的登记（而不是回落到默认状态）。"""
+        platform = str(platform or "").strip()
+        target = str(target or "").strip()
+        if not platform or not target:
+            return False
+        return target in self._load()["bots"].get(platform, {})
 
     # ------------------------------------------------------------ 写入
 

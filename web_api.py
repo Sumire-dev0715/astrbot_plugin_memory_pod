@@ -618,10 +618,16 @@ class MemoryDashboard:
                 item = _record_dict(key, records.get(key))
                 item.update(fileCount=count, updatedAt=latest)
                 if item["kind"] == registry.KIND_PRIVATE:
-                    # 管理页按人开、关悄悄话（PLAN 3.13.3）；群聊没有授权状态
+                    # 管理页按人开、关悄悄话（PLAN 3.13.3）；群聊没有授权状态。
+                    # 旧目录没有登记记录时用配置里的平台 ID 还原真实身份，
+                    # 否则平台名里的非 ASCII 字符会让页面和运行时对不上。
+                    platform, _, target = self._whisper_identity(key)
+                    if platform and target:
+                        item["platform"] = platform
+                        item["target"] = target
                     item["whisperState"] = (
-                        grants.state(item["platform"], item["target"])
-                        if item["platform"] and item["target"]
+                        grants.state(platform, target)
+                        if platform and target
                         else grants.default
                     )
                 whispers.append(item)
@@ -1216,13 +1222,16 @@ class MemoryDashboard:
     # ------------------------------------------------------------ 会话管理
 
     def _whisper_identity(self, key: str) -> tuple[str, str, str]:
-        """悄悄话目录对应的 (机器人平台 ID, 会话类型, 对方 QQ/会话 ID)。
+        """悄悄话目录对应的 (机器人平台 ID, 会话类型, 对方 ID)。
 
         登记簿有时用平台与目标；没有登记记录（升级前的旧目录）按目录名的
-        固定格式尽量还原。还原不出来的返回空平台，调用方按不可授权处理。
+        固定格式还原，并用当前平台 ID 核对哈希（平台名里的非 ASCII 字符在
+        目录名里被替换过）。还原不出来的返回空平台，调用方按不可授权处理。
         """
         record = self.plugin._registry.get(key)
-        platform, kind, target = registry.guess_from_key(key)
+        platform, kind, target = registry.resolve_private_key(
+            key, self.plugin.platform_ids()
+        )
         if record is not None:
             platform = record.platform or platform
             if record.kind != registry.KIND_OTHER:
