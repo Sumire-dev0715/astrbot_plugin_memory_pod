@@ -29,6 +29,7 @@ FILE_CHARS = 3000
 TOTAL_CHARS = 9000
 DAY_SECONDS = 86400
 # 开头块里各段的标题（标题下才是内容）
+SELF_HEADING = "# 我自己"
 PROFILE_HEADING = "# 私聊人物档案"
 BOARD_HEADING = "# 留言板"
 NOTEBOOK_HEADING = "# 小本本索引"
@@ -278,6 +279,19 @@ def whisper_status_text(state: str) -> str:
     return f"{WHISPER_STATE_HEADING}\n{text}"
 
 
+def self_profile_text(content: str | None, limit: int = FILE_CHARS) -> str:
+    """self.md 在开头块里的正文：去掉 frontmatter，超过单条上限时头尾瘦身。
+
+    上限按 3000 字由写入层强制；这里只是渲染，旧文件超长时仍然头尾保留，
+    不会把开头块撑爆。文件不存在或正文为空返回空串。
+    """
+    if not content:
+        return ""
+    doc = memstore.parse_memory(content)
+    body, _truncated, _omitted = trim_body(doc.body, limit)
+    return body
+
+
 def build_opening_block(
     board: str,
     notebook_index: str,
@@ -285,14 +299,18 @@ def build_opening_block(
     profiles: list[MemoryView] | None = None,
     now: float | None = None,
     whisper_status: str = "",
+    self_profile: str = "",
 ) -> str | None:
-    """拼开头块：悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
+    """拼开头块：自我设定、悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
 
-    所有部分都是空时返回 None（不注入空块）。whisper_status 只由私聊传入，
-    群聊留空，行为与以前一样。留言板由 render_board_notices 渲染好传进来，
-    本函数只负责分段与包裹数据标记。
+    所有部分都是空时返回 None（不注入空块）。self_profile 是 self.md 的
+    正文，常驻所有会话的开头块（PLAN 3.13.4）；whisper_status 只由私聊
+    传入，群聊留空，行为与以前一样。留言板由 render_board_notices 渲染好
+    传进来，本函数只负责分段与包裹数据标记。
     """
     sections: list[str] = []
+    if self_profile.strip():
+        sections.append(f"{SELF_HEADING}\n{self_profile.strip()}")
     if whisper_status.strip():
         sections.append(whisper_status.strip())
     if board.strip():

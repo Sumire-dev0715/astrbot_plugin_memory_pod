@@ -191,6 +191,27 @@ def test_both_triggers_share_one_reminder_block(tmp_path):
     assert "上下文快满了" in blocks[0]
 
 
+def test_reminders_ask_to_review_self_md(tmp_path):
+    """每 N 轮与压缩前的提醒都要加一句回顾 self.md（PLAN 3.13.4）。"""
+    periodic = make_plugin(tmp_path / "periodic", memory_reminder_turns=1)
+    no_provider(periodic)
+    event = FakeEvent("Bot-A", "123")
+    req = make_request()
+    run(periodic._process_request(event, req))
+    text = reminders(req)[0]
+    assert "self.md" in text
+    assert "没有就不写" in text
+
+    context = make_plugin(tmp_path / "context", memory_reminder_turns=0)
+    context._astrbot_window = lambda provider, umo: (100, "")
+    context._astrbot_turn_limit = lambda umo=None: -1
+    req = make_request(contexts=turn_contexts())
+    run(context._process_request(event, req))
+    text = reminders(req)[0]
+    assert "self.md" in text
+    assert "没有就不写" in text
+
+
 def test_no_reminder_when_memory_disabled(tmp_path):
     plugin = make_plugin(tmp_path, enable_memory=False, memory_reminder_turns=1)
     plugin._astrbot_window = lambda provider, umo: (100, "")

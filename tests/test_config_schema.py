@@ -57,6 +57,7 @@ def test_enable_memory_hint_names_three_layers_and_current_tools():
         "memory_write",
         "memory_edit",
         "memory_delete",
+        "memory_now",
     ):
         assert name in hint
     for layer in ("留言板", "小本本", "悄悄话"):

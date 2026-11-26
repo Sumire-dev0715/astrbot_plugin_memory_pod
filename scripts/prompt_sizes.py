@@ -5,7 +5,8 @@
 - 记忆规范；
 - 工具说明：工具名、AstrBot 实际发送的完整 docstring description（短描述
   与长描述），以及参数 description；
-- 开头块外壳与召回块外壳（块首数据声明、标题与标记，不含具体记忆正文）。
+- 开头块外壳与召回块/心情近况块外壳（块首数据声明、标题与标记，不含
+  具体记忆正文）。
 
 `chat_total` = 记忆规范 + 工具完整 schema（模型实际收到的口径，验收线
 2000 字）。3.8.8 把开头块里的说明也算进聊天侧，所以另给
@@ -102,7 +103,12 @@ def _tool_docs(plugin_cls) -> dict[str, dict]:
     return result
 
 
-def _recall_shell(recall_mod, injection_mod, prompts) -> int:
+def _recall_shell(recall_mod, injection_mod, prompts, now_mod) -> int:
+    """召回块与心情近况块的外壳。
+
+    两者放在同一个位置（本轮用户消息的 _no_save 附加内容），聊天侧预算
+    一起算；心情近况的固定标签也计入（PLAN 3.13.4）。
+    """
     item = recall_mod.Recalled("notebook/placeholder.md", "", 0.0)
     view = injection_mod.MemoryView(
         ref="notebook/placeholder.md",
@@ -120,7 +126,23 @@ def _recall_shell(recall_mod, injection_mod, prompts) -> int:
     if not block:
         return 0
     entry = injection_mod.render_view(view, now=0.0)
-    return len(block) - len(entry)
+    recall_shell = len(block) - len(entry)
+    # 心情近况的固定标签；时间、来源与正文是每轮数据，不算外壳
+    now_shell = sum(
+        len(part) + 1
+        for part in (
+            now_mod.NOW_BLOCK_OPEN,
+            prompts.DATA_NOTICE,
+            now_mod.NOW_HEADING,
+            "心情：",
+            "（，）",
+            "近况：",
+            "1. ",
+            "（，）",
+            now_mod.NOW_BLOCK_CLOSE,
+        )
+    )
+    return recall_shell + now_shell
 
 
 def _index_shell(injection_mod, prompts) -> int:
@@ -128,7 +150,8 @@ def _index_shell(injection_mod, prompts) -> int:
 
     build_opening_block 的占位留言板不经过 render_board_notices，量不到
     “# 留言板”和“其余告示只列标题…”；人物档案区也只在有档案时出现。
-    私聊开头块的悄悄话状态段（PLAN 3.13.3）也常驻，取最长的一种状态算。
+    私聊开头块的悄悄话状态段（PLAN 3.13.3）也常驻，取最长的一种状态算；
+    self.md 的“# 我自己”标题同样常驻（PLAN 3.13.4）。
     这里把真实开头块可能出现的固定文本都算进来，取最大值。
     """
     status = max(
@@ -139,9 +162,9 @@ def _index_shell(injection_mod, prompts) -> int:
         key=len,
     )
     block = injection_mod.build_opening_block(
-        "X", "Y", "Z", [], now=0.0, whisper_status=status
+        "X", "Y", "Z", [], now=0.0, whisper_status=status, self_profile="W"
     )
-    shell = len(block) - 3  # 三个占位正文
+    shell = len(block) - 4  # 四个占位正文
     # 留言板标题与标题后换行；超限提示与提示后换行
     shell += len(injection_mod.BOARD_HEADING) + 1
     shell += len("其余告示只列标题，需要时用 memory_read 读取：") + 1
@@ -156,21 +179,23 @@ def collect_sizes(
     prompts=None,
     injection=None,
     recall=None,
+    now=None,
 ) -> dict:
     """测量聊天侧提示词体积。
 
     不传参数时按命令行用法导入仓库里的插件；评测脚本已经有插件实例时
     直接传入，避免在场景并发运行时重新导入插件包。只传 plugin_cls 时，
-    三个 core 模块仍从当前已导入的插件包里取。
+    core 模块仍从当前已导入的插件包里取。
     """
     if plugin_cls is None:
         astrbot_stub.install()
         _module, plugin_cls = astrbot_stub.load_plugin(REPO_ROOT)
-    if prompts is None or injection is None or recall is None:
+    if prompts is None or injection is None or recall is None or now is None:
         prefix = f"{astrbot_stub.PLUGIN_PACKAGE}.core"
         prompts = prompts or sys.modules[f"{prefix}.prompts"]
         injection = injection or sys.modules[f"{prefix}.injection"]
         recall = recall or sys.modules[f"{prefix}.recall"]
+        now = now or sys.modules[f"{prefix}.now"]
 
     guidance = prompts.memory_guidance()
     tools = _tool_docs(plugin_cls)
@@ -178,7 +203,7 @@ def collect_sizes(
     tool_schema_total = sum(sum(item.values()) for item in tools.values())
 
     index_shell = _index_shell(injection, prompts)
-    recall_shell = _recall_shell(recall, injection, prompts)
+    recall_shell = _recall_shell(recall, injection, prompts, now)
 
     chat_total = len(guidance) + tool_schema_total
     # 3.8.8 的聊天侧还包括开头块里的说明（两块外壳），单独给一个合计

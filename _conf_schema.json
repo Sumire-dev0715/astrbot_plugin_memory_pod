@@ -7,7 +7,7 @@
       "enable_memory": {
         "description": "启用长期记忆",
         "type": "bool",
-        "hint": "开启后，插件把留言板、小本本、悄悄话三层的记忆索引接在系统提示词后面，每轮再按消息召回相关记忆，并向聊天模型提供 memory_read / memory_search / memory_write / memory_edit / memory_delete 五个工具。关闭后以上全部停止，已有记忆文件保留在磁盘上，随时可以再打开。",
+        "hint": "开启后，插件把留言板、小本本、悄悄话三层的记忆索引接在系统提示词后面，每轮再按消息召回相关记忆，并向聊天模型提供 memory_read / memory_search / memory_write / memory_edit / memory_delete / memory_now 六个工具。关闭后以上全部停止，已有记忆文件保留在磁盘上，随时可以再打开。",
         "default": true
       },
       "recall_max_files": {

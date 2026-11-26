@@ -146,6 +146,7 @@ pkg_history = importlib.import_module(f"{PACKAGE}.core.history")
 pkg_injection = importlib.import_module(f"{PACKAGE}.core.injection")
 pkg_journal = importlib.import_module(f"{PACKAGE}.core.journal")
 pkg_memstore = importlib.import_module(f"{PACKAGE}.core.memstore")
+pkg_now = importlib.import_module(f"{PACKAGE}.core.now")
 pkg_origin = importlib.import_module(f"{PACKAGE}.core.origin")
 pkg_prompts = importlib.import_module(f"{PACKAGE}.core.prompts")
 pkg_recall = importlib.import_module(f"{PACKAGE}.core.recall")
@@ -258,6 +259,7 @@ def make_plugin(tmp_path, *, whisper_default=pkg_whisper_state.STATE_ON, **confi
     plugin._whisper_grants = pkg_whisper_state.WhisperGrants(
         plugin._state_dir / pkg_whisper_state.FILENAME, default=whisper_default
     )
+    plugin._now = pkg_now.NowState(plugin._state_dir / pkg_now.FILENAME)
     plugin._tasks = set()
     plugin._last_sweep = {}
     plugin._tidy = pkg_tidy.TidyBook(tmp_path / "tidy")

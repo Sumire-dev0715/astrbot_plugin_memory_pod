@@ -20,6 +20,7 @@ def test_collect_sizes_has_required_fields():
         "memory_write",
         "memory_edit",
         "memory_delete",
+        "memory_now",
     }
     assert sizes["guidance"] > 0
     assert sizes["tool_total"] == sum(

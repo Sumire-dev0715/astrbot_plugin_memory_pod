@@ -1,0 +1,214 @@
+"""self.md 固定文件（PLAN 3.13.4）：常驻开头块、权限与体积线。"""
+
+from __future__ import annotations
+
+import os
+import time
+
+from support import (
+    FakeEvent,
+    import_core,
+    main,
+    make_plugin,
+    pkg_memstore,
+    run,
+)
+
+self_profile = import_core("self_profile")
+
+
+def notebook(plugin, platform="Bot-A"):
+    return plugin._store.notebook_scope(platform)
+
+
+def private_event(**kwargs) -> FakeEvent:
+    return FakeEvent(
+        "Bot-A", "10001", umo="Bot-A:FriendMessage:10001", **kwargs
+    )
+
+
+def group_event(**kwargs) -> FakeEvent:
+    return FakeEvent(
+        "Bot-A",
+        "10001",
+        umo="Bot-A:GroupMessage:900",
+        group_id="900",
+        group_name="合成测试群",
+        **kwargs,
+    )
+
+
+def write_self(plugin, body: str, platform="Bot-A"):
+    run(
+        notebook(plugin, platform).write(
+            "self.md",
+            pkg_memstore.compose_memory("self", "我的设定", "note", body),
+        )
+    )
+
+
+def test_self_profile_is_in_every_opening_block(tmp_path):
+    """self.md 常驻开头块，私聊和群聊都能看到（不靠召回）。"""
+    plugin = make_plugin(tmp_path)
+    body = "我是测试机器人，第一人称的自我设定。"
+    write_self(plugin, body)
+
+    for event in (private_event(), group_event()):
+        block = run(plugin._index_block(main.RuntimeSession(), event))
+        assert block is not None
+        assert "# 我自己" in block
+        assert body in block
+
+
+def test_self_write_refreshes_opening_snapshot(tmp_path):
+    """她自己改写 self.md 后，本会话的开头块马上换成新内容。"""
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    write_self(plugin, "旧设定：喜欢安静。")
+    rt = run(plugin._runtime(event.unified_msg_origin))
+    first = run(plugin._index_block(rt, event))
+    assert "旧设定：喜欢安静。" in first
+    # 快照不变时逐轮逐字稳定
+    assert run(plugin._index_block(rt, event)) == first
+
+    run(plugin.memory_read(event, "notebook", "self.md"))
+    receipt = run(
+        plugin.memory_write(
+            event, "notebook", "self.md", "note", "我的设定", "新设定：喜欢热闹。"
+        )
+    )
+    assert "已写入 notebook/self.md" in receipt
+    refreshed = run(plugin._index_block(rt, event))
+    assert "新设定：喜欢热闹。" in refreshed
+    assert "旧设定：喜欢安静。" not in refreshed
+
+
+def test_opening_block_counts_as_having_read_self(tmp_path):
+    """开头块里已经带了 self.md 全文，整篇重写前不必再 memory_read。"""
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    write_self(plugin, "旧的自我设定。")
+    rt = run(plugin._runtime(event.unified_msg_origin))
+    run(plugin._index_block(rt, event, record_usage=True))
+
+    receipt = run(
+        plugin.memory_write(
+            event, "notebook", "self.md", "note", "我的设定", "新的自我设定。"
+        )
+    )
+    assert "整篇重写" in receipt
+    assert "新的自我设定。" in run(notebook(plugin).read("self.md"))
+
+
+def test_non_admin_can_write_self_without_agreement_or_person_rules(tmp_path):
+    """self.md 不算 user-* 档案，也不算 agreement：她自己能写，类型固定 note。"""
+    plugin = make_plugin(tmp_path)
+    event = private_event()  # 非管理员
+    receipt = run(
+        plugin.memory_write(
+            event,
+            "notebook",
+            "self.md",
+            "agreement",  # 故意填错类型：固定文件应落成 note，不能被 agreement 规则拦住
+            "我的设定",
+            "我是测试机器人，喜欢测试。",
+        )
+    )
+    assert "已写入 notebook/self.md" in receipt
+    doc = pkg_memstore.parse_memory(run(notebook(plugin).read("self.md")))
+    assert doc.type == "note"
+    assert "我是测试机器人，喜欢测试。" in doc.body
+
+    receipt = run(
+        plugin.memory_edit(
+            event, "notebook", "self.md", "append", "", "我还喜欢晒太阳。"
+        )
+    )
+    assert "已修改 notebook/self.md" in receipt
+    assert "我还喜欢晒太阳。" in run(notebook(plugin).read("self.md"))
+
+
+def test_self_edit_is_exempt_even_if_file_has_agreement_type(tmp_path):
+    """磁盘上的旧文件带着 agreement 类型时，她自己仍然能改（PLAN 3.13.4）。"""
+    plugin = make_plugin(tmp_path)
+    store = notebook(plugin)
+    run(
+        store.write(
+            "self.md",
+            pkg_memstore.compose_memory(
+                "self", "我的设定", "agreement", "旧的自我设定。"
+            ),
+        )
+    )
+    receipt = run(
+        plugin.memory_edit(
+            private_event(), "notebook", "self.md", "append", "", "新的补充。"
+        )
+    )
+    assert "已修改 notebook/self.md" in receipt
+    content = run(store.read("self.md"))
+    assert "新的补充。" in content
+    # 落盘后类型回到固定值 note
+    assert pkg_memstore.parse_memory(content).type == self_profile.SELF_TYPE
+
+
+def test_self_soft_limit_hints_but_still_writes(tmp_path):
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    body = "字" * 2600
+    receipt = run(
+        plugin.memory_write(event, "notebook", "self.md", "note", "我的设定", body)
+    )
+    assert "已写入 notebook/self.md" in receipt
+    assert "2500" in receipt and "精简" in receipt
+    assert run(notebook(plugin).read("self.md")) is not None
+
+
+def test_self_hard_limit_rejects_write(tmp_path):
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    body = "字" * 3001
+    receipt = run(
+        plugin.memory_write(event, "notebook", "self.md", "note", "我的设定", body)
+    )
+    assert "超过 3000" in receipt and "拒绝" in receipt
+    assert run(notebook(plugin).read("self.md")) is None
+
+
+def test_self_cannot_be_deleted_or_forgotten(tmp_path):
+    plugin = make_plugin(tmp_path, enable_forgetting=True, forget_after_days=1)
+    event = private_event()
+    write_self(plugin, "我是测试机器人。")
+    store = notebook(plugin)
+
+    assert "不能删除" in run(
+        plugin.memory_delete(event, "notebook", "self.md", "清掉")
+    )
+    assert store.exists("self.md")
+    report = run(store.forget("self.md"))
+    assert not report.ok and "不能遗忘" in report.message
+    assert store.exists("self.md")
+    report = run(store.delete_file_completely("self.md"))
+    assert not report.ok and "不能彻底删除" in report.message
+    assert store.exists("self.md")
+
+    # 长期没用到也不会被遗忘扫描移走
+    path = store.root / "self.md"
+    old = time.time() - 10 * 86400
+    os.utime(path, (old, old))
+    assert run(store.forget_stale(86400.0)) == []
+    assert store.exists("self.md")
+
+
+def test_self_is_not_a_recall_candidate(tmp_path):
+    """self.md 常驻开头块，不再靠召回；否则 3000 字会重复占召回预算。"""
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    body = "测试设定里有一个独特词：星尘。"
+    write_self(plugin, body)
+    rt = run(plugin._runtime(event.unified_msg_origin))
+    run(plugin._index_block(rt, event))
+    block = run(
+        plugin._recall_message(event, event.unified_msg_origin, "星尘", rt)
+    )
+    assert block is None or body not in block

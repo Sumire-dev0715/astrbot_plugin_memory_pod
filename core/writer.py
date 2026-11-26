@@ -26,7 +26,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from . import expiry, history, journal, memstore, origin as origin_mod
+from . import expiry, history, journal, memstore, self_profile
+from . import origin as origin_mod
 
 # 单条正文与描述的长度上限；超长整条拒绝，不截断
 MAX_CONTENT_CHARS = 8000
@@ -188,8 +189,14 @@ def _agreement_problem(
     existing_type: str,
     admin: bool,
 ) -> str:
-    """规则 5：小本本里的 agreement 只有管理员能新建、修改、删除。"""
+    """规则 5：小本本里的 agreement 只有管理员能新建、修改、删除。
+
+    self.md 是她的自我设定，固定 type=note，不算 agreement（PLAN 3.13.4）；
+    即使磁盘上的旧文件带着 agreement 类型，她自己也能改。
+    """
     if scope != memstore.SCOPE_NOTEBOOK or admin:
+        return ""
+    if self_profile.is_self_name(name):
         return ""
     agreement = memstore.AGREEMENT_TYPE
     if mem_type != agreement and existing_type != agreement:
@@ -265,6 +272,12 @@ def validate_operations(
             skipped.append(f"{label}：日记只能通过 memory_edit 的 append 写入")
             continue
         file = normalize_file(file)
+        is_self = scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(
+            file
+        )
+        if is_self:
+            # 固定文件只有一种写法；大小写敏感文件系统上也不会写出第二份
+            file = self_profile.SELF_FILENAME
         problem = _file_problem(file)
         if problem:
             skipped.append(f"{label}：{problem}")
@@ -286,6 +299,10 @@ def validate_operations(
         if scope == memstore.SCOPE_BOARD:
             # 留言板没有类型：填了就忽略，文件里也不写 type（PLAN 3.10.1）
             mem_type = ""
+        if is_self:
+            # self.md 的类型固定为 note（PLAN 3.13.4）：她可以用任何写法改，
+            # 但落盘时不会被当成 person 或 agreement
+            mem_type = self_profile.SELF_TYPE
         # 规则 5：小本本里的 agreement 只有管理员能新建、修改、删除
         problem = _agreement_problem(
             scope,

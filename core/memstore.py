@@ -48,7 +48,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import history, index_view, insights, journal
+from . import history, index_view, insights, journal, self_profile
 from . import origin as origin_mod
 
 INDEX_FILENAME = "MEMORY.md"
@@ -1396,6 +1396,15 @@ class ScopeStore:
             # 留言板没有类型（PLAN 3.10.1）：编辑旧告示时 frontmatter 里
             # 残留的 type 一并去掉；没有 frontmatter 的旧文件也不补 type。
             content = strip_frontmatter_type(content)
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+            # self.md 的类型固定为 note（PLAN 3.13.4）：旧文件或管理页原文
+            # 带来的 agreement/person 类型都在落盘前统一改回 note
+            content = set_memory_type(content, self_profile.SELF_TYPE)
+            # 上限按正文算：超过 3000 字整条拒绝，不截断；管理页与迁移
+            # 脚本走同一个入口，规则只写一份。
+            problem = self_profile.hard_limit_problem(parse_memory(content).body)
+            if problem:
+                return WriteReport(False, problem)
         if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             return WriteReport(
                 False,
@@ -1459,6 +1468,12 @@ class ScopeStore:
             return WriteReport(
                 False,
                 "MEMORY.md 索引由插件自动维护，不可删除；删除记忆文件时会自动移除对应索引行。",
+            )
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+            return WriteReport(
+                False,
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能删除；"
+                "要清空或改写请用 memory_write / memory_edit。",
             )
         async with self._lock:
             if not path.is_file():
@@ -1818,6 +1833,12 @@ class ScopeStore:
     ) -> list[str]:
         forgotten: list[str] = []
         for header in self.headers():
+            if (
+                self.layer == SCOPE_NOTEBOOK
+                and header.file.lower() == self_profile.SELF_FILENAME
+            ):
+                # self.md 常驻开头块，是她的身份底稿，不参与遗忘（PLAN 3.13.4）
+                continue
             if header.type in FORGET_EXEMPT_TYPES:
                 continue
             if now - header.idle_since() < max_idle:
@@ -1834,6 +1855,11 @@ class ScopeStore:
         path = self._resolve(name)
         if path is None or name.lower() == INDEX_FILENAME.lower():
             return WriteReport(False, f"文件名不合法：{self.path_rules()}")
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+            return WriteReport(
+                False,
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能遗忘。",
+            )
         now = time.time() if now is None else now
         async with self._lock:
             if not path.is_file():
@@ -2270,6 +2296,11 @@ class ScopeStore:
         name = (name or "").strip().lstrip("/")
         if not self.is_valid_name(name) or name.lower() == INDEX_FILENAME.lower():
             return WriteReport(False, f"文件名不合法：{self.path_rules()}")
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+            return WriteReport(
+                False,
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能彻底删除。",
+            )
         async with self._lock:
             path = self.root / name
             forgotten = self._forgotten_path(name)
@@ -3076,6 +3107,23 @@ def person_type_problem(
         "user-<平台ID>.md（主档案）或 user-<平台ID>-<主题>.md（主题档案，"
         "主题只用小写英文、数字和连字符）；这两个文件名也只能写 type=person"
     )
+
+
+def set_memory_type(content: str, mem_type: str) -> str:
+    """把 frontmatter 的类型改成指定值；没有 frontmatter 时原样返回。
+
+    self.md 的类型固定为 note（PLAN 3.13.4）：不管写入来自工具、迁移还是
+    管理页的旧文件，落盘前统一改回 note。先去掉顶层与 metadata 下的旧
+    type，再写一个 metadata.type；description、来源记录等其余字段原样保留。
+    """
+    if _FRONTMATTER_RE.match(content or "") is None:
+        return content
+    content = strip_frontmatter_type(content)
+    match = _FRONTMATTER_RE.match(content or "")
+    if match is None:
+        return content
+    head = _rewrite_metadata(match.group(1), {"type": (mem_type or "").strip()})
+    return content[: match.start(1)] + head + content[match.end(1):]
 
 
 def strip_frontmatter_type(content: str) -> str:

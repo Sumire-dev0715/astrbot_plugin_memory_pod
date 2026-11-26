@@ -43,6 +43,7 @@ from .core import (
     memstore,
     origin,
     registry,
+    self_profile,
     tidy,
     transfer,
     whisper_state,
@@ -819,6 +820,22 @@ class MemoryDashboard:
         old_raw = _text(body.get("oldFile")).strip()
         old = self._file_name(old_raw) if old_raw else ""
         renaming = bool(old) and old != name
+        # self.md 是固定文件（PLAN 3.13.4）：不能改名进来或改出去；
+        # 表单模式下类型固定为 note，原文模式也不接受别的类型
+        is_self = scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(
+            name
+        )
+        if is_self and name != self_profile.SELF_FILENAME:
+            raise ApiError(
+                f"固定文件名是 {self_profile.SELF_FILENAME}（小写），不能写成 {name}"
+            )
+        old_is_self = scope == memstore.SCOPE_NOTEBOOK and bool(old) and (
+            self_profile.is_self_name(old)
+        )
+        if renaming and is_self != old_is_self:
+            raise ApiError(
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能改名"
+            )
 
         current_content = await store.read(old or name) if old or store.exists(name) else None
         current_doc = (
@@ -849,12 +866,22 @@ class MemoryDashboard:
             if scope == SCOPE_BOARD:
                 # 留言板没有类型：管理员原文里残留的 type 行也去掉
                 content = memstore.strip_frontmatter_type(content)
+            if is_self:
+                raw_type = memstore.parse_memory(content).type
+                if raw_type and raw_type != self_profile.SELF_TYPE:
+                    raise ApiError(
+                        f"{self_profile.SELF_FILENAME} 的类型固定为 "
+                        f"{self_profile.SELF_TYPE}，请改回再保存"
+                    )
         else:
             if scope == SCOPE_BOARD:
                 # 留言板没有类型，表单里的类型值一律忽略（PLAN 3.10.1）
                 mem_type = ""
             else:
                 mem_type = _text(body.get("type")).strip().lower()
+                if is_self:
+                    # self.md 固定 type=note；表单里选了别的也不落盘
+                    mem_type = self_profile.SELF_TYPE
                 if mem_type not in memstore.MEMORY_TYPES:
                     raise ApiError(
                         "类型只能是 person、agreement、note、journal 之一"

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from . import self_profile
+
 REMINDER_BLOCK_OPEN = "<memory_pod_reminder>"
 REMINDER_BLOCK_CLOSE = "</memory_pod_reminder>"
 # 估算的上下文超过窗口的这个比例就提前提醒；AstrBot 在 0.82 处理
@@ -67,6 +69,8 @@ def build_block(plan: ReminderPlan, every: int) -> str:
         f"{REMINDER_BLOCK_OPEN}\n"
         f"写记忆提醒：{'；'.join(reasons)}。先回顾最近的对话，把值得长期记住的"
         "写进记忆（memory_write 新建或整篇重写、memory_edit 局部修改、"
-        "memory_delete 删除），放哪一层按记忆规范判断，然后照常回复。\n"
+        "memory_delete 删除），放哪一层按记忆规范判断，然后照常回复。"
+        f"另外回顾这段时间，有没有新的喜好、讨厌、经历值得写进 "
+        f"{self_profile.SELF_FILENAME}；没有就不写。\n"
         f"{REMINDER_BLOCK_CLOSE}"
     )

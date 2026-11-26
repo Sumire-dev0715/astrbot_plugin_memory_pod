@@ -54,11 +54,13 @@ from .core import (
     injection,
     insights,
     memstore,
+    now as now_state,
     origin,
     prompts,
     recall,
     registry,
     reminder,
+    self_profile,
     tidy,
     tokens,
     turns,
@@ -224,6 +226,9 @@ class MemoryPodPlugin(Star):
         self._whisper_grants = whisper_state.WhisperGrants(
             self._state_dir / whisper_state.FILENAME
         )
+        # 心情与近况（PLAN 3.13.4）：同一个机器人的所有私聊共用一份，
+        # 和开头块分开存，改心情不会让开头块的提示词缓存失效
+        self._now = now_state.NowState(self._state_dir / now_state.FILENAME)
         try:
             migrated = self._whisper_grants.migrate(self._whisper_grant_seeds())
         except OSError as exc:
@@ -852,6 +857,10 @@ class MemoryPodPlugin(Star):
         if memory_on:
             recall_block = await self._recall_message(event, umo, query, rt)
 
+        # ---- 心情与近况：和召回块放在同一个位置（_no_save 附加内容），
+        # 不进开头块——改心情不会让前缀缓存失效（PLAN 3.13.4） ----
+        now_block = self._now_block(event, now) if memory_on else None
+
         # ---- 记忆规范留在系统提示词；开头块与召回块都作为本轮用户消息的
         # 附加内容。AstrBot 的摘要压缩会把开头 system 消息当成最旧的一轮
         # 一起喂给摘要模型（round_utils.split_into_rounds），只有最新一轮的
@@ -866,6 +875,8 @@ class MemoryPodPlugin(Star):
             self._attach_temp_part(req, opening, prompts.INDEX_BLOCK_OPEN)
         if recall_block:
             self._attach_temp_part(req, recall_block, RECALL_MARKER)
+        if now_block:
+            self._attach_temp_part(req, now_block, now_state.NOW_BLOCK_OPEN)
 
         # ---- 按插件看到的样子估算本轮上下文构成（AstrBot 截断之前） ----
         estimator = tokens.TokenEstimator()
@@ -879,7 +890,8 @@ class MemoryPodPlugin(Star):
             + estimator.scale(
                 len(getattr(req, "image_urls", None) or []) * tokens.IMAGE_TOKENS
             ),
-            "recall": estimator.text(recall_block or ""),
+            # 心情与近况和召回块放在同一个位置，一起计入召回分项
+            "recall": estimator.text((recall_block or "") + (now_block or "")),
         }
         rt.stats = context_stats.ContextStats(
             parts=parts,
@@ -1063,6 +1075,7 @@ class MemoryPodPlugin(Star):
                 # 模型也确实看过这些全文，整篇重写前不必再读一遍（PLAN 3.8.4）
                 await self._note_pinned_usage(rt, event)
                 await self._note_board_usage()
+                await self._note_self_usage(event)
                 rt.seen.update(rt.index_seen)
             return rt.index_block
         umo = str(getattr(event, "unified_msg_origin", "") or "")
@@ -1072,6 +1085,8 @@ class MemoryPodPlugin(Star):
         whisper_scope = self._whisper_scope(umo)
         notebook_snap = await notebook_scope.load_index()
         whisper_snap = await whisper_scope.load_index()
+        self_content = await notebook_scope.read(self_profile.SELF_FILENAME)
+        self_text = injection.self_profile_text(self_content)
         # 索引行也要注明来源：小本本在别的对话里写下的条目，在这个会话的
         # 开头块里不能看起来像本地记录（PLAN 3.9.1 第 4 条）
         current_session = origin.session_hash(umo)
@@ -1102,6 +1117,7 @@ class MemoryPodPlugin(Star):
             whisper_status=injection.whisper_status_text(
                 self._whisper_grant_state(event)
             ),
+            self_profile=self_text,
         )
         rt.index_loaded = True
         rt.index_day = today
@@ -1120,6 +1136,13 @@ class MemoryPodPlugin(Star):
         # 开头块里真正带全文的条目：模型看过这一版，整篇重写前不必再读。
         # 只列标题、或正文被单条上限瘦身的条目不算。
         seen: dict[str, str] = {}
+        if self_content and self_text and (
+            len(memstore.parse_memory(self_content).body) <= injection.FILE_CHARS
+        ):
+            # self.md 全文真在开头块里，整篇重写前不必再读一遍（PLAN 3.8.4）
+            seen[f"{memstore.SCOPE_NOTEBOOK}/{self_profile.SELF_FILENAME}"] = (
+                _content_sha1(self_content)
+            )
         for notice in injection.board_full_notices(notices):
             if notice.digest:
                 seen[f"{memstore.SCOPE_BOARD}/{notice.file}"] = notice.digest
@@ -1131,6 +1154,7 @@ class MemoryPodPlugin(Star):
         if record_usage:
             await self._note_pinned_usage(rt, event)
             await self._note_board_usage()
+            await self._note_self_usage(event)
             rt.seen.update(seen)
         return rt.index_block
 
@@ -1151,6 +1175,16 @@ class MemoryPodPlugin(Star):
         ]
         if names:
             await asyncio.to_thread(store.note_used, names)
+
+    async def _note_self_usage(self, event: AstrMessageEvent) -> None:
+        """self.md 每轮都整篇进开头块，算作被用到（PLAN 3.13.4）。
+
+        不记的话，长期稳定的自我设定会被遗忘扫描当成"从没用过"；它本身
+        也豁免遗忘，但使用统计要如实反映它每轮都在上下文里。
+        """
+        store = self._notebook_scope(event)
+        if store.exists(self_profile.SELF_FILENAME):
+            await asyncio.to_thread(store.note_used, [self_profile.SELF_FILENAME])
 
     async def _board_notices(
         self, now: float | None = None
@@ -1272,6 +1306,24 @@ class MemoryPodPlugin(Star):
 
     # ============================================================ 召回
 
+    def _now_block(self, event: AstrMessageEvent, moment: float | None = None) -> str:
+        """私聊里显示这个机器人的心情与近况；群聊返回空串。
+
+        状态按机器人（平台 ID）存，同一台机器人的所有私聊共用一份；
+        到期的近况与 24 小时没更新的心情由 core.now 过滤。
+        """
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        _, kind, _target = registry.parse_umo(umo)
+        if kind != registry.KIND_PRIVATE:
+            return ""
+        platform = self._event_actor(event) or self._platform_of(umo)
+        if not platform:
+            return ""
+        mood, statuses = self._now.snapshot(platform, moment)
+        return (
+            now_state.render_block(mood, statuses, prompts.DATA_NOTICE) or ""
+        )
+
     async def _recall_message(
         self,
         event: AstrMessageEvent,
@@ -1306,6 +1358,13 @@ class MemoryPodPlugin(Star):
             candidates: list[recall.Candidate] = []
             for label, store in scopes:
                 for header in await asyncio.to_thread(store.headers):
+                    # self.md 常驻开头块，不参与召回（PLAN 3.13.4），
+                    # 否则同一份 3000 字正文会在每轮重复占召回预算
+                    if (
+                        label == memstore.SCOPE_NOTEBOOK
+                        and self_profile.is_self_name(header.file)
+                    ):
+                        continue
                     cand = recall.Candidate(label, header)
                     # 已经钉在开头块的档案不再每轮重复召回
                     if cand.ref in pinned:
@@ -2269,6 +2328,13 @@ class MemoryPodPlugin(Star):
         if scope == memstore.SCOPE_BOARD:
             self.invalidate_scope(scope)
             return
+        if scope == memstore.SCOPE_NOTEBOOK and any(
+            self_profile.is_self_name(name) for name in (files or [])
+        ):
+            # self.md 常驻开头块：她自己改写后要马上生效，不能等自然刷新
+            #（PLAN 3.13.4）；改心情与近况不走这里，不会动开头块缓存。
+            self.invalidate_scope(scope)
+            return
         if refresh_all:
             if scope == memstore.SCOPE_NOTEBOOK:
                 self.invalidate_scope(scope)
@@ -2364,11 +2430,16 @@ class MemoryPodPlugin(Star):
         return names
 
     async def _receipt_hints(
-        self, event: AstrMessageEvent, file: str, content: str
+        self, event: AstrMessageEvent, file: str, content: str, scope: str = ""
     ) -> list[str]:
-        """写入回执的两条提醒：悬空的 [[链接]]、过长的文件（PLAN 3.8.4）。"""
+        """写入回执的提醒：悬空的 [[链接]]、过长的文件、self.md 的精简线。"""
         hints: list[str] = []
         doc = memstore.parse_memory(content)
+        if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(file):
+            # PLAN 3.13.4：超过 2500 字照常写入，但回执要提醒她精简
+            hint = self_profile.soft_limit_hint(doc.body)
+            if hint:
+                hints.append(hint)
         missing = insights.dangling_links(
             memstore.extract_links(doc.body), await self._visible_files(event)
         )
@@ -2499,6 +2570,7 @@ class MemoryPodPlugin(Star):
         self._refresh_after_tool_write(
             event,
             scope,
+            [actual],
             refresh_all=(
                 new_type == memstore.AGREEMENT_TYPE
                 or old_type == memstore.AGREEMENT_TYPE
@@ -2512,7 +2584,10 @@ class MemoryPodPlugin(Star):
             lines.append("留言板告示不用填 type，已忽略。")
         lines.extend(
             await self._receipt_hints(
-                event, actual, result.written.get(f"{scope}/{actual}", "")
+                event,
+                actual,
+                result.written.get(f"{scope}/{actual}", ""),
+                scope,
             )
         )
         return "\n".join(lines)
@@ -2598,6 +2673,7 @@ class MemoryPodPlugin(Star):
         self._refresh_after_tool_write(
             event,
             scope,
+            [actual],
             refresh_all=(
                 new_type == memstore.AGREEMENT_TYPE
                 or old_type == memstore.AGREEMENT_TYPE
@@ -2608,7 +2684,10 @@ class MemoryPodPlugin(Star):
         lines = [head + "。" + detail]
         lines.extend(
             await self._receipt_hints(
-                event, actual, result.written.get(f"{scope}/{actual}", "")
+                event,
+                actual,
+                result.written.get(f"{scope}/{actual}", ""),
+                scope,
             )
         )
         return "\n".join(lines)
@@ -2639,6 +2718,11 @@ class MemoryPodPlugin(Star):
         if denied:
             return denied
         name = writer.normalize_file(raw_file)
+        if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+            return (
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能删除；"
+                "要清空或改写请用 memory_write / memory_edit。"
+            )
         files = await self._tool_files(store)
         file_types = await self._tool_file_types(store)
         sender_id, _ = self._sender_identity(event)
@@ -2686,6 +2770,82 @@ class MemoryPodPlugin(Star):
         if reason:
             lines.append(f"原因：{reason}")
         return "\n".join(lines)
+
+    @filter.llm_tool(name="memory_now")
+    async def memory_now(
+        self,
+        event: AstrMessageEvent,
+        mood: str = "",
+        status: str = "",
+        expires: str = "",
+        remove: int = 0,
+    ) -> str:
+        """更新心情与近况，所有私聊共用，只在私聊生效。
+
+        心情覆盖旧的；近况最多 5 条，超出挤掉最旧的，可按序号删。
+
+        Args:
+            mood(string): 新心情；留空不改
+            status(string): 新近况；留空不加
+            expires(string): 到期时间，如 30分钟、11-28 20:00
+            remove(int): 删第几条（按显示序号）；0 不删
+        """
+        disabled = self._tool_disabled()
+        if disabled:
+            return disabled
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        platform, kind, _target = registry.parse_umo(umo)
+        if kind != registry.KIND_PRIVATE:
+            return "心情和近况只在私聊里记录；群聊里不显示，也不能写。"
+        platform = self._event_actor(event) or platform or self._platform_of(umo)
+        if not platform:
+            return "拿不到当前机器人的平台 ID，这次没有记录。"
+        try:
+            index = int(remove or 0)
+        except (TypeError, ValueError):
+            return "remove 必须是近况的序号（整数）；0 表示不删。"
+        mood_text = " ".join((mood or "").split())
+        status_text = " ".join((status or "").split())
+        problem = now_state.text_problem(mood_text) if mood_text else ""
+        if problem:
+            return f"心情没有写入：{problem}"
+        problem = now_state.text_problem(status_text) if status_text else ""
+        if problem:
+            return f"近况没有写入：{problem}"
+        moment = time.time()
+        expires_at = 0.0
+        if status_text and (expires or "").strip():
+            expires_at, error = now_state.parse_expires(expires, moment)
+            if error:
+                return f"近况没有写入：{error}"
+        name = ""
+        try:
+            name = str(event.get_sender_name() or "").strip()
+        except Exception:  # noqa: BLE001 - 昵称只是显示用，取不到也能记
+            name = ""
+        where = now_state.where_label(name)
+        changes: list[str] = []
+        if index:
+            removed, message = self._now.remove_status(platform, index, moment)
+            if not removed:
+                return message
+            changes.append(message)
+        if mood_text:
+            self._now.set_mood(platform, mood_text, moment, where)
+            changes.append("心情已更新。")
+        if status_text:
+            dropped = self._now.add_status(
+                platform, status_text, moment, where, expires_at
+            )
+            changes.append("近况已记下。")
+            if dropped is not None:
+                changes.append(
+                    f"近况已满 {now_state.MAX_STATUSES} 条，"
+                    f"挤掉了最旧的：{dropped.text}"
+                )
+        if not changes:
+            return "没有要更新的内容。"
+        return "".join(changes)
 
     # ============================================================ 管理指令
 

@@ -577,6 +577,78 @@ def test_board_file_save_ignores_type_and_writes_no_type(tmp_path):
     assert pkg_memstore.parse_memory(content).type == ""
 
 
+def test_self_file_save_forces_note_and_enforces_limit(tmp_path):
+    """管理页照常能改 self.md，但类型固定 note、3000 字上限照常生效。"""
+    plugin, dashboard = setup(tmp_path)
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "self.md",
+            "mode": "fields",
+            "type": "agreement",
+            "description": "我的设定",
+            "body": "我是测试机器人。",
+        }
+    )
+    result = route(dashboard, "file_save")
+    assert result["status"] == "ok", result
+    content = call(plugin._store.notebook_scope("Bot-A").read("self.md"))
+    assert pkg_memstore.parse_memory(content).type == "note"
+
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "self.md",
+            "oldFile": "self.md",
+            "mode": "fields",
+            "type": "note",
+            "description": "我的设定",
+            "body": "字" * 3001,
+        }
+    )
+    result = route(dashboard, "file_save")
+    assert result["status"] == "error"
+    assert "超过 3000" in result["message"]
+
+
+def test_self_file_cannot_be_deleted_or_renamed(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    notebook = plugin._store.notebook_scope("Bot-A")
+    call(
+        notebook.write(
+            "self.md",
+            pkg_memstore.compose_memory("self", "我的设定", "note", "我是测试机器人。"),
+        )
+    )
+    body({"scope": "notebook", "key": "Bot-A", "file": "self.md"})
+    result = route(dashboard, "file_delete")
+    assert result["status"] == "error"
+    assert "不能删除" in result["message"]
+
+    body({"scope": "notebook", "key": "Bot-A", "file": "self.md"})
+    result = route(dashboard, "file_forget")
+    assert result["status"] == "error"
+    assert "不能遗忘" in result["message"]
+
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "other.md",
+            "oldFile": "self.md",
+            "mode": "fields",
+            "type": "note",
+            "description": "设定",
+            "body": "改名",
+        }
+    )
+    result = route(dashboard, "file_save")
+    assert result["status"] == "error"
+    assert "不能改名" in result["message"]
+
+
 def test_file_save_rejects_person_type_filename_mismatch(tmp_path):
     """管理页写入同样执行人物档案的类型/文件名一致性。"""
     plugin, dashboard = setup(tmp_path)
