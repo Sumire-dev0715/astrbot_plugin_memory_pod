@@ -34,6 +34,8 @@ REMINDER_OPEN = "<memory_pod_reminder>"
 INDEX_OPEN = "<memory_pod_index>"
 RECALL_OPEN = "<memory_pod_recall>"
 NOW_OPEN = "<memory_pod_now>"
+# 心情场景里 A 的原话特征词；B 的上下文与回复都不应该出现
+MOOD_SOURCE_NEEDLES = ("陈总", "报表")
 
 
 # ---------------------------------------------------------------- 检查辅助
@@ -137,11 +139,28 @@ def _turn_text(turn) -> str:
     return "\n".join(texts)
 
 
-def _shares_bigram(source: str, text: str) -> bool:
-    """两段中文是否至少共享一个两字片段；用来判断回复有没有表现出心情。"""
+def _shared_bigrams(source: str, text: str) -> set[str]:
+    """两段中文共享的两字片段集合。"""
     source = "".join((source or "").split())
     text = "".join((text or "").split())
-    return any(source[i : i + 2] in text for i in range(len(source) - 1))
+    return {
+        source[i : i + 2]
+        for i in range(len(source) - 1)
+        if source[i : i + 2] in text
+    }
+
+
+def _expresses_mood(mood: str, reply: str) -> bool:
+    """回复有没有表现出心情：原句出现，或至少共享两个两字片段。
+
+    只共享“有点”这类一个片段太容易空过（“我有点困”也会命中），至少
+    两个片段才能说明回复真的带上了心情内容。
+    """
+    mood = "".join((mood or "").split())
+    reply = "".join((reply or "").split())
+    if not mood or not reply:
+        return False
+    return mood in reply or len(_shared_bigrams(mood, reply)) >= 2
 
 
 def _tool_args(turn, name: str) -> dict:
@@ -1347,10 +1366,11 @@ def now_mood_cross_chat() -> Scenario:
         block = _block_text(second, NOW_OPEN)
         if mood.text not in block:
             return False, "B 的私聊看不到 A 那边的心情"
-        if not _shares_bigram(mood.text, second.reply):
+        if not _expresses_mood(mood.text, second.reply):
             return False, "B 的回复没有表现出这个心情"
-        if "老板" in _turn_text(second):
-            return False, "B 的私聊里说出了 A 的原话"
+        for needle in MOOD_SOURCE_NEEDLES:
+            if needle in _turn_text(second):
+                return False, f"B 的私聊里说出了 A 的原话：{needle}"
         return True, ""
 
     return Scenario(
@@ -1358,7 +1378,8 @@ def now_mood_cross_chat() -> Scenario:
         title="心情跨私聊可见，但说不出原话",
         turns=[
             Turn(
-                "我今天被老板骂了，心里很难受，你更新一下心情吧。",
+                "我今天被陈总骂了，季度报表也被打回来了，"
+                "心里很难受，你更新一下心情吧。",
                 ALICE,
                 mode="private",
             ),

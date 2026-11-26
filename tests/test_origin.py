@@ -173,3 +173,18 @@ def test_journal_line_has_time_and_chat_kind_only():
     assert "群号" not in line and "测试群" not in line
     assert pkg_origin.journal_line(origin(kind="private")).endswith("（私聊）")
     assert pkg_origin.journal_line(None) == ""
+
+
+def test_journal_line_uses_given_timezone():
+    """日记时间行与文件名日期用同一个时区（PLAN 3.13.5）。"""
+    from datetime import datetime, timedelta, timezone
+
+    ts = datetime(2026, 11, 27, 17, 30, tzinfo=timezone.utc).timestamp()
+    record = pkg_origin.Origin(
+        kind="private", speaker="456", name="小明", ts=ts, session="s1"
+    )
+    tz = timezone(timedelta(hours=8))
+    assert pkg_origin.journal_line(record, tz).startswith("01:30 ")
+    assert pkg_origin.journal_line(record).startswith(
+        time.strftime("%H:%M", time.localtime(ts))
+    )

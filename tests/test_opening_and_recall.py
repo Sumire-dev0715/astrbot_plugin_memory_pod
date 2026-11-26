@@ -377,3 +377,49 @@ def test_opening_lists_today_and_yesterday_journal_files(tmp_path, monkeypatch):
         "小本本/journal-2026-11-27-morning.md"
     ) in opening
     assert "昨天：小本本/journal-2026-11-26.md" in opening
+
+
+def test_opening_refreshes_journal_files_after_journal_write(tmp_path, monkeypatch):
+    """写完日记要马上重建开头块，已有会话的“今天”那行不能一直是旧的。"""
+    import time
+
+    fixed = time.mktime((2026, 11, 27, 10, 0, 0, 0, 0, -1))
+    monkeypatch.setattr(main.time, "time", lambda: fixed)
+    plugin = make_plugin(tmp_path)
+    notebook = plugin._store.notebook_scope("Bot-A")
+    run(notebook.write("note.md", thing("note", body="普通记忆")))
+    event = FakeEvent("Bot-A", sender_id="123")
+    rt = run(plugin._runtime(event.unified_msg_origin))
+    before = run(plugin._index_block(rt, event))
+    assert before and "# 日记文件" not in before
+
+    receipt = run(
+        plugin.memory_edit(event, "notebook", "journal", "append", "", "今天的日记")
+    )
+    assert "已写日记" in receipt, receipt
+    after = run(plugin._index_block(rt, event))
+    assert after and "# 日记文件" in after
+    assert "今天：小本本/journal-2026-11-27.md" in after
+
+
+def test_group_opening_does_not_list_journal_files(tmp_path, monkeypatch):
+    """3.13.1 只改私聊：群聊开头块不新增日记文件段。"""
+    import time
+
+    fixed = time.mktime((2026, 11, 27, 10, 0, 0, 0, 0, -1))
+    monkeypatch.setattr(main.time, "time", lambda: fixed)
+    plugin = make_plugin(tmp_path)
+    notebook = plugin._store.notebook_scope("Bot-A")
+    run(
+        notebook.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", description="日常", mem_type="journal"),
+        )
+    )
+    run(notebook.write("note.md", thing("note", body="普通记忆")))
+    event = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:GroupMessage:900")
+    rt = run(plugin._runtime(event.unified_msg_origin))
+    opening = run(plugin._index_block(rt, event))
+    assert opening
+    assert "# 日记文件" not in opening
+    assert "今天：" not in opening

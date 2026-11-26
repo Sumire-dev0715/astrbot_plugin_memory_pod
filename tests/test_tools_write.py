@@ -1616,3 +1616,21 @@ def test_unknown_type_file_is_read_and_searched_as_note(tmp_path):
     result = run(plugin.memory_search(event, "旧内容", "notebook", "all"))
     assert "legacy.md" in result and "note" in result
     assert "（legacy" not in result
+
+
+def test_memory_edit_journal_uses_configured_timezone(tmp_path, monkeypatch):
+    """PLAN 3.13.5：日记日期与时段按 AstrBot 配置的时区算。"""
+    from datetime import datetime, timedelta, timezone
+
+    plugin = make_plugin(tmp_path)
+    tz = timezone(timedelta(hours=8))
+    plugin.expiry_timezone = lambda: tz
+    fixed = datetime(2026, 11, 27, 17, 30, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(main.time, "time", lambda: fixed)
+    event = FakeEvent("Bot-A", "123")
+    receipt = run(
+        plugin.memory_edit(event, "notebook", "journal", "append", "", "夜里的一段")
+    )
+    assert "已写日记 notebook/journal-2026-11-28.md" in receipt, receipt
+    files = plugin._store.notebook_scope("Bot-A").list_files()
+    assert "journal-2026-11-28.md" in files

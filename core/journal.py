@@ -32,7 +32,11 @@ JOURNAL_TYPE = "journal"
 RECENT_ENTRIES = 2
 
 JOURNAL_DATE_RE = re.compile(r"^journal-(\d{4}-\d{2}-\d{2})")
-_DAY_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$", re.M)
+_DAY_HEADING_RE = re.compile(
+    r"^##\s+(\d{4})-(\d{1,2})-(\d{1,2})(?:\s+.*)?$"
+)
+# ``` / ~~~ 围栏代码块；里面的日期标题不是日记分界
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 # 一天之内的发文时段：night 0–6、morning 6–12、afternoon 12–18、evening 18–24
 PERIODS = (
     ("night", 0, 6),
@@ -102,6 +106,20 @@ def period_of(now: float, tz: tzinfo | None = None) -> str:
     return "night"
 
 
+def same_day_serial(name: str) -> int | None:
+    """同日分篇的旧序号：base 为 0，journal-<日期>-N.md 为 N。
+
+    按时段分篇的 journal-<日期>-morning(-N).md 不属于旧序号，返回 None。
+    拆分脚本用它把旧版同一天写满留下的多篇合并回 base。
+    """
+    match = _DAILY_NAME_RE.match(name or "")
+    if match is None or match.group("period"):
+        return None
+    if match.group("legacy_serial"):
+        return int(match.group("legacy_serial"))
+    return 0
+
+
 def journal_order(name: str) -> tuple[int, int, str]:
     """当天几篇日记的先后顺序：无后缀 → 旧版数字后缀 → 各时段及序号。
 
@@ -144,10 +162,39 @@ def next_daily_name(
     return f"{prefix}-{serial}.md"
 
 
+def _day_headings(text: str) -> list[tuple[str, int, int]]:
+    """正文里的日期小标题：返回 [(规范日期, 标题起始, 标题行结束), …]。
+
+    跳过 ``` / ~~~ 围栏代码块里的行；日期允许不补零（2026-11-2）和
+    标题后带说明（## 2026-11-02 晴），返回的日期统一补成 YYYY-MM-DD。
+    """
+    result: list[tuple[str, int, int]] = []
+    offset = 0
+    fence = ""
+    for line in (text or "").splitlines(keepends=True):
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)[0]
+            if not fence:
+                fence = marker
+            elif fence[0] == marker:
+                fence = ""
+            offset += len(line)
+            continue
+        if not fence:
+            match = _DAY_HEADING_RE.match(line.rstrip("\r\n"))
+            if match:
+                year, month, day = match.groups()
+                date = f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+                result.append((date, offset, offset + len(line)))
+        offset += len(line)
+    return result
+
+
 def heading_dates(text: str) -> list[str]:
-    """正文里的 `## YYYY-MM-DD` 小标题日期（去重保序）。"""
+    """正文里的 `## YYYY-MM-DD` 小标题日期（去重保序，跳过代码块）。"""
     dates: list[str] = []
-    for date in _DAY_HEADING_RE.findall(text or ""):
+    for date, _start, _end in _day_headings(text):
         if date not in dates:
             dates.append(date)
     return dates
@@ -157,25 +204,22 @@ def split_days(text: str) -> tuple[str, list[tuple[str, str]]]:
     """把多天混写的日记正文按日期小标题切开。
 
     返回 ``(第一个日期标题之前的正文, [(日期, 该日正文), …])``。每天的
-    正文从 ``## 日期`` 标题行开始，到下一个日期标题为止，原文措辞与段落
-    顺序不变；同一天出现多个标题时合并到第一次出现的位置，只保留一个
-    标题行。没有日期标题时返回 (整段正文, [])。
+    正文从日期标题行开始，到下一个日期标题为止，原文措辞与段落顺序
+    不变；标题行里的说明（如“## 2026-11-02 晴”）保留。代码块里的日期
+    行不算分界；同一天出现多个标题时合并到第一次出现的位置，只保留
+    第一个标题行。没有日期标题时返回 (整段正文, [])。
     """
     body = text or ""
-    matches = list(_DAY_HEADING_RE.finditer(body))
+    matches = _day_headings(body)
     if not matches:
         return body.strip("\n"), []
-    preamble = body[: matches[0].start()].strip("\n")
+    preamble = body[: matches[0][1]].strip("\n")
     sections: list[tuple[str, str]] = []
     slot_by_date: dict[str, int] = {}
-    for position, match in enumerate(matches):
-        end = (
-            matches[position + 1].start()
-            if position + 1 < len(matches)
-            else len(body)
-        )
-        date = match.group(1)
-        content = body[match.end() : end].strip("\n")
+    for position, (date, start, line_end) in enumerate(matches):
+        end = matches[position + 1][1] if position + 1 < len(matches) else len(body)
+        heading = body[start:line_end].strip("\r\n")
+        content = body[line_end:end].strip("\n")
         if date in slot_by_date:
             slot = slot_by_date[date]
             old_date, old_piece = sections[slot]
@@ -184,7 +228,7 @@ def split_days(text: str) -> tuple[str, list[tuple[str, str]]]:
             continue
         slot_by_date[date] = len(sections)
         sections.append(
-            (date, f"## {date}\n\n{content}" if content else f"## {date}")
+            (date, f"{heading}\n\n{content}" if content else heading)
         )
     return preamble, sections
 

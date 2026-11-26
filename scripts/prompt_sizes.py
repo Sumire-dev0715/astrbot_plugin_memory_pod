@@ -152,7 +152,8 @@ def _index_shell(injection_mod, prompts) -> int:
     “# 留言板”和“其余告示只列标题…”；人物档案区也只在有档案时出现。
     私聊开头块的悄悄话状态段（PLAN 3.13.3）也常驻，取最长的一种状态算；
     self.md 的“# 我自己”标题只在私聊开头块出现（PLAN 3.13.4）；
-    今天/昨天日记文件段的标题与两行前缀（PLAN 3.13.5）同样计入。
+    今天/昨天日记文件段的标题与两行固定前缀（PLAN 3.13.5）同样计入；
+    具体的文件名、作用域前缀与顿号属于记忆数据，不计入固定外壳。
     这里把真实开头块可能出现的固定文本都算进来，取最大值。
     """
     status = max(
@@ -178,14 +179,13 @@ def _index_shell(injection_mod, prompts) -> int:
     shell += len("其余告示只列标题，需要时用 memory_read 读取：") + 1
     # 人物档案区：与前一段的空行 + 标题 + 标题后的空行
     shell += 2 + len(injection_mod.PROFILE_HEADING) + 2
-    # 日记文件段：今天、昨天两行的前缀、两行之间的换行、每行最多两个
-    # 作用域引用之间的顿号，以及“小本本/”“悄悄话/”两个作用域前缀
+    # 日记文件段：只计“今天：”“昨天：”两个固定前缀和两行之间的换行。
+    # 每个文件的作用域前缀、文件名与顿号都是记忆数据，和索引行正文一样
+    # 不计入固定外壳（数量随当天实际写了几篇变化）。
     shell += (
         len(injection_mod.JOURNAL_TODAY_PREFIX)
         + len(injection_mod.JOURNAL_YESTERDAY_PREFIX)
         + 1
-        + 2 * len(injection_mod.JOURNAL_SEP)
-        + 2 * (len("小本本/") + len("悄悄话/"))
     )
     return shell
 

@@ -326,8 +326,8 @@ def build_opening_block(
 
     所有部分都是空时返回 None（不注入空块）。self_profile 是 self.md 的
     正文，常驻私聊会话的开头块（PLAN 3.13.4）；群聊保持现状，不注入。
-    whisper_status 只由私聊传入，群聊留空；journal_files 是今天与昨天的
-    日记文件清单（PLAN 3.13.5，private 与群聊都可以列出可读的日记文件）。
+    whisper_status 与 journal_files 都只由私聊传入，群聊留空；journal_files
+    是今天与昨天的日记文件清单（PLAN 3.13.5，这一轮范围只有私聊）。
     留言板由 render_board_notices 渲染好传进来，本函数只负责分段与包裹
     数据标记。
     """

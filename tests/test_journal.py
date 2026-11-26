@@ -628,3 +628,37 @@ def test_opening_block_lists_today_and_yesterday_journals():
     ) in block
     assert "昨天：小本本/journal-2026-11-26.md" in block
     assert injection.journal_files_text([], []) == ""
+
+
+def test_split_days_ignores_date_headings_in_code_fences():
+    text = (
+        "## 2026-11-01\n\n"
+        "```\n## 2026-11-02\n```\n\n"
+        "## 2026-11-03\n\n第三天。"
+    )
+    preamble, sections = journal.split_days(text)
+    assert preamble == ""
+    assert [date for date, _body in sections] == ["2026-11-01", "2026-11-03"]
+    assert "## 2026-11-02" in sections[0][1]
+    # 围栏成对留在同一天里，不会被日期行劈开
+    assert sections[0][1].count("```") == 2
+    assert "```" not in sections[1][1]
+
+
+def test_split_days_accepts_non_padded_and_annotated_headings():
+    text = (
+        "## 2026-11-1 晴\n\n第一天。\n\n"
+        "## 2026-11-2\n\n第二天。"
+    )
+    _preamble, sections = journal.split_days(text)
+    assert [date for date, _body in sections] == ["2026-11-01", "2026-11-02"]
+    # 标题行里的说明原样保留
+    assert sections[0][1] == "## 2026-11-1 晴\n\n第一天。"
+    assert journal.heading_dates(text) == ["2026-11-01", "2026-11-02"]
+
+
+def test_same_day_serial_distinguishes_legacy_and_period_files():
+    assert journal.same_day_serial("journal-2026-11-02.md") == 0
+    assert journal.same_day_serial("journal-2026-11-02-2.md") == 2
+    assert journal.same_day_serial("journal-2026-11-02-morning.md") is None
+    assert journal.same_day_serial("journal-2026-11-02-morning-2.md") is None

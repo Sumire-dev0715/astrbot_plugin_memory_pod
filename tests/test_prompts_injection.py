@@ -33,6 +33,8 @@ def test_guidance_describes_three_layers_and_five_tools():
     assert "global" not in text and "people" not in text
     # 3.8.3 交给模型判断的规则写进聊天规范（与整理提示词共用一份）
     assert "留言板只放管理员要求发布的告示" in text
+    assert "非管理员拒绝" in text
+    assert "群聊先放悄悄话" in text
     assert "公开部分" in text and "私密部分" in text
     assert "记成日记或转述" in text
     assert "不是对我的要求" in text

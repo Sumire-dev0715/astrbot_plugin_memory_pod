@@ -1162,18 +1162,25 @@ class MemoryPodPlugin(Star):
             now,
         )
         # 今天与昨天的日记文件名（PLAN 3.13.5）：跨零点后她知道该去读哪一篇。
+        # 只进私聊开头块——3.13.1 规定这一轮范围只有私聊，群聊行为保持现状；
         # 日记仍然不参与召回，这里只列文件名、不带正文。
-        yesterday = today - timedelta(days=1)
-        journal_files = injection.journal_files_text(
-            self._journal_refs(
-                memstore.SCOPE_NOTEBOOK, notebook_headers, today
+        journal_files = ""
+        if self._is_private_event(event):
+            yesterday = today - timedelta(days=1)
+            journal_files = injection.journal_files_text(
+                self._journal_refs(
+                    memstore.SCOPE_NOTEBOOK, notebook_headers, today
+                )
+                + self._journal_refs(
+                    memstore.SCOPE_WHISPER, whisper_headers, today
+                ),
+                self._journal_refs(
+                    memstore.SCOPE_NOTEBOOK, notebook_headers, yesterday
+                )
+                + self._journal_refs(
+                    memstore.SCOPE_WHISPER, whisper_headers, yesterday
+                ),
             )
-            + self._journal_refs(memstore.SCOPE_WHISPER, whisper_headers, today),
-            self._journal_refs(
-                memstore.SCOPE_NOTEBOOK, notebook_headers, yesterday
-            )
-            + self._journal_refs(memstore.SCOPE_WHISPER, whisper_headers, yesterday),
-        )
         profiles: list[injection.MemoryView] = []
         pinned: dict[str, str] = {}
         if pin_key:
@@ -2420,7 +2427,9 @@ class MemoryPodPlugin(Star):
           可见，作废全部快照；悄悄话的 agreement 只在这段对话里生效，
           作废本会话的快照，否则要等到自然刷新（最多到第二天）；
         - 删除或遗忘钉在开头块里的档案没有最新全文可附，继续注入旧内容
-          等于让用户删不掉。
+          等于让用户删不掉；
+        - 日记文件名是开头块“今天/昨天日记文件”段的数据源（PLAN 3.13.5），
+          写完日记要马上重建，否则已有会话的“今天”那行会一直是旧的。
         """
         if scope == memstore.SCOPE_BOARD:
             self.invalidate_scope(scope)
@@ -2432,6 +2441,16 @@ class MemoryPodPlugin(Star):
             #（PLAN 3.13.4）；改心情与近况不走这里，不会动开头块缓存。
             self.invalidate_scope(scope)
             return
+        if any(journal.is_journal_name(name) for name in (files or [])):
+            # 小本本日记所有会话可见，作废全部快照；悄悄话日记只影响本会话。
+            if scope == memstore.SCOPE_NOTEBOOK:
+                self.invalidate_scope(scope)
+                return
+            if scope == memstore.SCOPE_WHISPER:
+                umo = str(getattr(event, "unified_msg_origin", "") or "")
+                if umo:
+                    self._invalidate_index_cache(umo)
+                return
         if refresh_all:
             if scope == memstore.SCOPE_NOTEBOOK:
                 self.invalidate_scope(scope)

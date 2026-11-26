@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 
 from support import pkg_journal, pkg_memstore, run, thing
@@ -172,11 +173,10 @@ def test_journal_ignores_older_multi_day_file(tmp_path):
     assert "今天的流水" not in (run(store.read(old)) or "")
 
 
-def test_journal_ignores_stale_numbered_file(tmp_path):
-    """当天已有旧版数字后缀文件时，按开篇时段重新起名并加序号。"""
+def test_journal_full_base_opens_period_file(tmp_path):
+    """当天无后缀那篇已经写满时，按开篇时段另开一篇。"""
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
     moment = _local(2026, 11, 27, 20, 0)
-    # 直接占住当天的无序号文件，模拟它已经写满
     run(
         store.write(
             "journal-2026-11-27.md",
@@ -187,6 +187,31 @@ def test_journal_ignores_stale_numbered_file(tmp_path):
     report = run(store.write_journal("新的一篇", now=moment))
     assert report.ok and report.new
     assert report.file == "journal-2026-11-27-evening.md"
+
+
+def test_journal_appends_to_legacy_numbered_file(tmp_path):
+    """旧版同一天写满留下的 journal-<日期>-N.md 仍是当天最新一篇。"""
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    moment = _local(2026, 11, 27, 20, 0)
+    run(
+        store.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", body="## 2026-11-27\n\n第一篇", mem_type="journal"),
+            now=moment,
+        )
+    )
+    run(
+        store.write(
+            "journal-2026-11-27-2.md",
+            thing("journal-2026-11-27-2", body="## 2026-11-27\n\n第二篇", mem_type="journal"),
+            now=moment + 60,
+        )
+    )
+    report = run(store.write_journal("第三篇", now=moment + 120))
+    assert report.ok and not report.new
+    assert report.file == "journal-2026-11-27-2.md"
+    content = run(store.read("journal-2026-11-27-2.md"))
+    assert "第二篇" in content and "第三篇" in content
 
 
 def test_journal_is_folded_in_index(tmp_path):
@@ -203,6 +228,31 @@ def test_journal_is_folded_in_index(tmp_path):
     assert len(journal_lines) <= 2
     assert "不自动召回" in snapshot.text
     assert pkg_journal.is_journal_name(f"journal-{date}.md")
+
+
+def test_concurrent_journal_writes_do_not_overwrite_each_other(tmp_path, monkeypatch):
+    """两个会话同时写同一个机器人的日记：只有一个当天文件，两条都在。"""
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    original_headers = store.headers
+
+    def slow_headers():
+        # 让两个任务都进入"查当天文件"的窗口，没有专用锁时都会新建同一篇
+        time.sleep(0.05)
+        return original_headers()
+
+    monkeypatch.setattr(store, "headers", slow_headers)
+
+    async def both():
+        await asyncio.gather(
+            store.write_journal("来自会话甲", now=NOW),
+            store.write_journal("来自会话乙", now=NOW),
+        )
+
+    run(both())
+    names = [name for name in store.list_files() if name.startswith("journal-")]
+    assert names == [f"journal-{_day_of(NOW)}.md"]
+    content = run(store.read(names[0]))
+    assert "来自会话甲" in content and "来自会话乙" in content
 
 
 def test_journal_append_is_not_silently_truncated(tmp_path):

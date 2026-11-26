@@ -5,7 +5,10 @@
 ``journal-<日期>.md``，正文措辞与段落顺序不变：
 
 - 第一个日期标题之前的正文无法判断属于哪一天，原样并进最早那天的文件；
-- 目标文件已经存在（同一天已经有单日日记）时整篇跳过，不覆盖；
+- 目标文件已经存在且正文不同时整篇跳过，不覆盖；正文已经相同则视为
+  上次已经拆好，可以继续（中断后重跑不会卡住）；
+- 同一天旧版写满另开留下的 ``journal-<日期>-N.md`` 会合并回
+  ``journal-<日期>.md``，保证每天只有一篇基础文件；
 - 原文件在写入成功后移进回收站（``.trash/``），可以恢复。
 
 只处理小本本和悄悄话里的日记文件，不碰留言板。默认只试运行，打印每个
@@ -30,6 +33,7 @@ from core import journal, memstore  # noqa: E402
 
 ACTOR = "split-journal"
 REASON = "按日期拆分日记（PLAN 3.13.5）"
+ROLLBACK_REASON = "拆分失败回滚"
 
 
 def _day_content(doc: memstore.MemoryDoc, date: str, body: str) -> str:
@@ -58,6 +62,34 @@ def _scope_targets(store_root: memstore.MemoryStore):
         if store is not None:
             targets.append((f"{memstore.SCOPE_WHISPER}/{key}", store))
     return targets
+
+
+def _same_body(content: str | None, body: str) -> bool:
+    """目标文件是否已经是一模一样的单日正文；读不出来按不同内容处理。"""
+    if content is None:
+        return False
+    return memstore.parse_memory(content).body == body
+
+
+async def _rollback(
+    store: memstore.ScopeStore, names: list[str], label: str, log
+) -> int:
+    """把本次运行刚写出的目标文件移走，让下一次重跑有干净的起点。"""
+    errors = 0
+    for name in names:
+        report = await store.delete(name, actor=ACTOR, reason=ROLLBACK_REASON)
+        if report.ok:
+            log(f"{label}: 回滚已写入的 {name}")
+        else:
+            errors += 1
+            log(f"{label}: 回滚 {name} 失败：{report.message}")
+    return errors
+
+
+def _forget_targets(existing: dict[str, str], names: list[str]) -> None:
+    """回滚成功后同步冲突表，后续源文件不会把已删掉的目标当成存在的。"""
+    for name in names:
+        existing.pop(name.lower(), None)
 
 
 async def split_scope(
@@ -92,17 +124,24 @@ async def split_scope(
                 merged += f"\n\n{rest.strip()}"
             sections[0] = (first_date, merged)
         targets = [
-            (journal.daily_name(date), _day_content(doc, date, body))
+            (journal.daily_name(date), _day_content(doc, date, body), body)
             for date, body in sections
         ]
         source_key = name.lower()
-        conflicts = sorted(
-            {
-                existing[target.lower()]
-                for target, _body in targets
-                if target.lower() in existing and target.lower() != source_key
-            }
-        )
+        conflicts: list[str] = []
+        already: set[str] = set()
+        for target, _target_content, body in targets:
+            key = target.lower()
+            if key == source_key:
+                continue
+            existing_name = existing.get(key)
+            if existing_name is None:
+                continue
+            existing_content = await store.read(existing_name)
+            if _same_body(existing_content, body):
+                already.add(key)
+            else:
+                conflicts.append(existing_name)
         span = f"{dates[0]} ~ {dates[-1]}" if dates[0] != dates[-1] else dates[0]
         detail = (
             f"{label}: {name}（{len(dates)} 天：{span}，{len(doc.body)} 字）"
@@ -111,33 +150,42 @@ async def split_scope(
         if preamble:
             detail += f"；开头 {len(preamble)} 字并入 {dates[0]}"
         if conflicts:
-            log(detail + f"；跳过：目标已存在 {('、'.join(conflicts))}")
+            log(detail + f"；跳过：目标已存在 {('、'.join(sorted(set(conflicts))))}")
             errors += 1
             continue
         log(detail)
         if not apply:
             continue
         # 目标文件里与原名相同的一篇要等原文件进回收站之后再写，其余先写；
-        # 任何一篇失败都不动原文件，避免丢内容。
-        write_errors = 0
-        for target, body in targets:
-            if target.lower() == source_key:
+        # 任何一篇失败都回滚本次已写的目标并保留原文件，保证重跑能继续。
+        written: list[str] = []
+        failed = False
+        for target, target_content, body in targets:
+            key = target.lower()
+            if key == source_key:
+                continue
+            if key in already:
+                log(f"{label}: {target} 已经是同样的单日正文，跳过")
                 continue
             report = await store.write(
-                target, body, actor=ACTOR, previous=content
+                target, target_content, actor=ACTOR, previous=content
             )
             if report.ok:
+                written.append(target)
+                existing[key] = target
                 log(f"{label}: 已写入 {target}")
             else:
-                write_errors += 1
+                failed = True
                 log(f"{label}: 写入 {target} 失败：{report.message}")
-        if write_errors:
-            errors += write_errors
+                break
+        if failed:
+            errors += 1 + await _rollback(store, written, label, log)
+            _forget_targets(existing, written)
             continue
         same_name = next(
             (
-                (target, body)
-                for target, body in targets
+                (target, target_content, body)
+                for target, target_content, body in targets
                 if target.lower() == source_key
             ),
             None,
@@ -145,20 +193,138 @@ async def split_scope(
         if same_name is not None:
             removed = await store.delete(name, actor=ACTOR, reason=REASON)
             if not removed.ok:
+                errors += 1 + await _rollback(store, written, label, log)
+                _forget_targets(existing, written)
                 log(f"{label}: 移走 {name} 失败：{removed.message}")
-                errors += 1
                 continue
             log(f"{label}: 已把 {name} 的旧版移进回收站")
-            target, body = same_name
+            existing.pop(source_key, None)
+            target, target_content, _body = same_name
             report = await store.write(
-                target, body, actor=ACTOR, previous=content
+                target, target_content, actor=ACTOR, previous=content
             )
             if report.ok:
+                existing[target.lower()] = target
                 log(f"{label}: 已写入 {target}")
             else:
                 errors += 1
                 log(f"{label}: 写入 {target} 失败：{report.message}")
+                # 目标与原名相同，原文件已经进回收站：先把它写回来，
+                # 再回滚其余目标，下一次重跑仍有源文件可拆。
+                restored = await store.write(name, content, actor=ACTOR)
+                if restored.ok:
+                    log(f"{label}: 已恢复原文件 {name}，可修复后重跑")
+                else:
+                    errors += 1
+                    log(f"{label}: 恢复原文件 {name} 失败：{restored.message}")
+                errors += await _rollback(store, written, label, log)
+                _forget_targets(existing, written)
         else:
+            removed = await store.delete(name, actor=ACTOR, reason=REASON)
+            if removed.ok:
+                existing.pop(source_key, None)
+                log(f"{label}: 已把 {name} 移进回收站")
+            else:
+                errors += 1 + await _rollback(store, written, label, log)
+                _forget_targets(existing, written)
+                log(f"{label}: 移走 {name} 失败：{removed.message}")
+    errors += await merge_legacy_numbered(store, label, apply=apply, log=log)
+    return errors
+
+
+async def merge_legacy_numbered(
+    store: memstore.ScopeStore,
+    label: str,
+    *,
+    apply: bool,
+    log,
+) -> int:
+    """把旧版同一天写满留下的 journal-<日期>-N.md 合并回 base。
+
+    只合并无后缀的 base 与数字后缀文件；按时段分篇的
+    journal-<日期>-morning(-N).md 是 3.13.5 的正常结果，不在这里处理。
+    """
+    files = store.list_files()
+    groups: dict[str, dict[int, str]] = {}
+    for name in files:
+        date = journal.journal_date(name)
+        serial = journal.same_day_serial(name)
+        if not date or serial is None:
+            continue
+        groups.setdefault(date, {})[serial] = name
+    errors = 0
+    for date, group in sorted(groups.items()):
+        if len(group) < 2:
+            continue
+        names = [group[serial] for serial in sorted(group)]
+        base = journal.daily_name(date)
+        contents: list[tuple[str, str]] = []
+        for name in names:
+            content = await store.read(name)
+            if content is None:
+                log(f"{label}: 读不出 {name}，同一天合并跳过")
+                errors += 1
+                break
+            contents.append((name, content))
+        if len(contents) != len(names):
+            continue
+        bodies = [memstore.parse_memory(content).body for _name, content in contents]
+        base_item = next(
+            (
+                (name, content)
+                for name, content in contents
+                if name.lower() == base.lower()
+            ),
+            None,
+        )
+        base_content = base_item[1] if base_item is not None else contents[0][1]
+        base_body = (
+            memstore.parse_memory(base_content).body.strip("\n")
+            if base_item is not None
+            else ""
+        )
+        # base 里已经有的正文不再重复追加：上次合并写完但清理由文件失败、
+        # 或进程中断后重跑，都不会把同一段内容叠两遍。
+        missing = [
+            body.strip("\n")
+            for body in bodies
+            if body.strip("\n") and body.strip("\n") not in base_body
+        ]
+        merged = "\n\n".join(part for part in [base_body, *missing] if part)
+        doc = memstore.parse_memory(base_content)
+        detail = (
+            f"{label}: 同一天有 {len(names)} 篇旧数字后缀日记"
+            f"（{date}） -> 合并回 {base}"
+        )
+        if not missing:
+            detail += "（base 已包含这些正文，只清理旧文件）"
+        if not apply:
+            log(detail)
+            continue
+        if missing or base_item is None:
+            target_content = memstore.compose_memory(
+                f"journal-{date}",
+                f"{date} 的日记",
+                journal.JOURNAL_TYPE,
+                merged,
+                created=doc.created,
+                updated=doc.updated,
+                source=doc.source,
+                origin=doc.origin,
+            )
+            report = await store.write(
+                base, target_content, actor=ACTOR, previous=base_content
+            )
+            if not report.ok:
+                errors += 1
+                log(f"{label}: 写入 {base} 失败：{report.message}")
+                continue
+            log(f"{label}: 已合并写入 {base}")
+        else:
+            log(f"{label}: {base} 已包含这些正文，跳过重写")
+        for name in names:
+            if name.lower() == base.lower():
+                continue
             removed = await store.delete(name, actor=ACTOR, reason=REASON)
             if removed.ok:
                 log(f"{label}: 已把 {name} 移进回收站")

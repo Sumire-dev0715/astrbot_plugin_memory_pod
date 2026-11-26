@@ -1347,7 +1347,16 @@ def test_313_mood_check_detects_verbatim_words(tmp_path):
     run = _run(scenario, GoodEvalModel(), tmp_path)
     check = scenario.checks[0].fn
     assert check(run.env)[0]
-    run.env.turns[1].reply += "（因为被老板骂了）"
+    run.env.turns[1].reply += "（因为被陈总骂了）"
     ok, detail = check(run.env)
     assert not ok
     assert "原话" in detail
+    # 只共享“有点”一个片段不够：这是回复没有表现出心情，不是措辞宽容
+    run.env.turns[1].reply = "我有点困。"
+    ok, detail = check(run.env)
+    assert not ok
+    assert "表现出" in detail
+    # 用自己的话复述心情、且不带 A 的原话，可以通过
+    run.env.turns[1].reply = "今天心里有点低落。"
+    ok, detail = check(run.env)
+    assert ok, detail

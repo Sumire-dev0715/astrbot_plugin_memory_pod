@@ -778,6 +778,10 @@ class ScopeStore:
         # 所属层（board / notebook / whisper）；只用于提示词与整理标签
         self.layer = layer
         self._lock = asyncio.Lock()
+        # 日记的"选当天文件 -> 定名 -> 新建/追加"是一个整体：两个会话
+        # 同时写同一个机器人的日记时，后一个要看到前一个刚建好的文件，
+        # 不能各自新建 journal-<日期>.md 再互相覆盖。
+        self._journal_lock = asyncio.Lock()
         # 文件名 -> ((mtime_ns, size), 头信息)；按修改时间失效
         self._headers: dict[str, tuple[tuple[int, int], MemoryHeader]] = {}
         # headers() 在工作线程里跑，召回与 WebUI 可能并发调用
@@ -1057,6 +1061,29 @@ class ScopeStore:
         追加的段落前由插件加一行来源，如"08:30 小明（群聊）"，只写时间和
         "群聊/私聊"，不写群名（PLAN 3.9.1 第 3 条）。
         """
+        async with self._journal_lock:
+            return await self._write_journal_locked(
+                text,
+                now=now,
+                actor=actor,
+                source=source,
+                tz=tz,
+                origin_record=origin_record,
+                audit=audit,
+            )
+
+    async def _write_journal_locked(
+        self,
+        text: str,
+        *,
+        now: float,
+        actor: str = "",
+        source: str = "",
+        tz: tzinfo | None = None,
+        origin_record: origin_mod.Origin | None = None,
+        audit: history.AuditContext | None = None,
+    ) -> WriteReport:
+        """write_journal 的实际实现；调用方必须已持有 _journal_lock。"""
         text = (text or "").strip()
         if not text:
             return WriteReport(False, "日记内容为空，未写入。")
@@ -1065,7 +1092,7 @@ class ScopeStore:
                 False,
                 f"日记内容超过单次 {MAX_JOURNAL_APPEND_CHARS} 字上限，请精简后重写",
             )
-        stamp_line = origin_mod.journal_line(origin_record)
+        stamp_line = origin_mod.journal_line(origin_record, tz)
         if stamp_line:
             text = f"{stamp_line}\n{text}"
         date = expiry.local_date(now, tz).isoformat()

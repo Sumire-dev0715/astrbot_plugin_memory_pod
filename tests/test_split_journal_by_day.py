@@ -145,3 +145,142 @@ def test_second_run_is_noop(tmp_path):
     ) == 0
     assert len(store.trash_entries()) == trash_count
     assert "journal-2026-11-02.md" in store.list_files()
+
+
+def test_overlapping_sources_do_not_silently_overwrite(tmp_path):
+    """两个多天文件含同一天时，后一个整篇跳过，不覆盖先写出的单日文件。"""
+    store, _originals = seed(
+        tmp_path,
+        {
+            "journal-2026-11-05.md": (
+                "## 2026-11-01\n\nA的第一天。\n\n"
+                "## 2026-11-02\n\nA的第二天。"
+            ),
+            "journal-2026-11-06.md": (
+                "## 2026-11-02\n\nB的第二天。\n\n"
+                "## 2026-11-03\n\nB的第三天。"
+            ),
+        },
+    )
+    code = split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    )
+    assert code == 1
+    day2 = run(store.read("journal-2026-11-02.md"))
+    assert "A的第二天" in day2
+    assert "B的第二天" not in day2
+    # 冲突的那篇原文件保留，等人工处理
+    assert "journal-2026-11-06.md" in store.list_files()
+    assert "B的第二天" in run(store.read("journal-2026-11-06.md"))
+
+
+def test_partial_failure_rolls_back_and_can_rerun(tmp_path, monkeypatch):
+    """部分目标写失败时回滚本次已写文件，修好后重跑不会卡在“目标已存在”。"""
+    body = (
+        "## 2026-11-01\n\n第一天。\n\n"
+        "## 2026-11-02\n\n第二天。\n\n"
+        "## 2026-11-03\n\n第三天。"
+    )
+    store, originals = seed(tmp_path, {"journal-2026-11-01.md": body})
+    # 脚本从顶层 core 包导入，和 support 里的测试包是两个模块实例；
+    # 这里必须 patch 脚本实际用的那个 ScopeStore。
+    from core import memstore as core_memstore
+
+    original_write = core_memstore.ScopeStore.write
+    state = {"fail": True}
+
+    async def flaky_write(self, name, content, **kwargs):
+        if state["fail"] and name == "journal-2026-11-03.md":
+            return core_memstore.WriteReport(False, "模拟磁盘错误")
+        return await original_write(self, name, content, **kwargs)
+
+    monkeypatch.setattr(core_memstore.ScopeStore, "write", flaky_write)
+    logs = []
+    assert run(split_journal_by_day.run(tmp_path, True, log=logs.append)) == 1
+    assert any("模拟磁盘错误" in line for line in logs)
+    # 回滚后源文件原样保留，已写的第二天目标也不在册
+    assert run(store.read("journal-2026-11-01.md")) == originals["journal-2026-11-01.md"]
+    assert "journal-2026-11-02.md" not in store.list_files()
+    assert "journal-2026-11-03.md" not in store.list_files()
+
+    state["fail"] = False
+    logs.clear()
+    assert run(split_journal_by_day.run(tmp_path, True, log=logs.append)) == 0
+    files = store.list_files()
+    assert "journal-2026-11-01.md" in files
+    assert "journal-2026-11-02.md" in files
+    assert "journal-2026-11-03.md" in files
+    assert "第二天。" in run(store.read("journal-2026-11-02.md"))
+    assert "第三天。" in run(store.read("journal-2026-11-03.md"))
+
+
+def test_legacy_same_day_numbered_files_are_merged(tmp_path):
+    """旧版同一天写满留下的 -2 文件合并回 base，保证每天只有一篇基础文件。"""
+    store, _originals = seed(
+        tmp_path,
+        {
+            "journal-2026-11-01.md": (
+                "## 2026-11-01\n\n第一天。\n\n"
+                "## 2026-11-02\n\n第二天。"
+            ),
+            "journal-2026-11-02-2.md": (
+                "## 2026-11-02\n\n第二篇的另一段。"
+            ),
+        },
+    )
+    code = split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    )
+    assert code == 0
+    files = store.list_files()
+    assert "journal-2026-11-02.md" in files
+    assert "journal-2026-11-02-2.md" not in files
+    merged = run(store.read("journal-2026-11-02.md"))
+    assert "第二天。" in merged and "第二篇的另一段。" in merged
+    trash = [item.file for item in store.trash_entries()]
+    assert "journal-2026-11-02-2.md" in trash
+
+
+def test_code_block_date_heading_is_not_split(tmp_path):
+    """代码块里的日期行不是分界，脚本不会把围栏劈到两个文件。"""
+    body = (
+        "## 2026-11-01\n\n"
+        "```\n## 2026-11-02\n```\n\n"
+        "## 2026-11-03\n\n第三天。"
+    )
+    store, _originals = seed(tmp_path, {"journal-2026-11-01.md": body})
+    assert split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    ) == 0
+    assert "journal-2026-11-02.md" not in store.list_files()
+    day1 = run(store.read("journal-2026-11-01.md"))
+    day3 = run(store.read("journal-2026-11-03.md"))
+    assert day1.count("```") == 2 and "## 2026-11-02" in day1
+    assert "第三天。" in day3
+
+
+def test_same_name_target_failure_restores_source(tmp_path, monkeypatch):
+    """原文件已经进回收站、同名单日文件又写失败时，把原文件写回来。"""
+    body = "## 2026-11-01\n\n第一天。\n\n## 2026-11-02\n\n第二天。"
+    store, originals = seed(tmp_path, {"journal-2026-11-01.md": body})
+    from core import memstore as core_memstore
+
+    original_write = core_memstore.ScopeStore.write
+    state = {"fail": True}
+
+    async def flaky_write(self, name, content, **kwargs):
+        if state["fail"] and name == "journal-2026-11-01.md":
+            state["fail"] = False
+            return core_memstore.WriteReport(False, "模拟单日文件写入失败")
+        return await original_write(self, name, content, **kwargs)
+
+    monkeypatch.setattr(core_memstore.ScopeStore, "write", flaky_write)
+    logs = []
+    assert run(split_journal_by_day.run(tmp_path, True, log=logs.append)) == 1
+    # 原文件被写回来了，第二天目标也回滚了
+    assert run(store.read("journal-2026-11-01.md")) == originals["journal-2026-11-01.md"]
+    assert "journal-2026-11-02.md" not in store.list_files()
+
+    assert run(split_journal_by_day.run(tmp_path, True, log=logs.append)) == 0
+    assert "journal-2026-11-01.md" in store.list_files()
+    assert "journal-2026-11-02.md" in store.list_files()
