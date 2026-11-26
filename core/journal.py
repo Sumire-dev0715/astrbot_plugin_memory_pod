@@ -1,9 +1,16 @@
-"""journal 日记：类型判定与索引折叠。
+"""journal 日记：类型判定、按日分篇命名、索引折叠与拆分。
 
-日记是每日流水账，不是稳定事实。它照常以 Markdown 文件保存、照常参与
-遗忘，但在索引里不占单独一行：非日记行保持原顺序，日记折叠成索引末尾
-的一个块——最近两篇各占一行，再加一行汇总。注入通道超出 200 行 / 25KB
-时日记块整块最先让位（见 core/index_view.py），不显示半截日记目录。
+日记按日历日期写，一天一篇（PLAN 3.13.5，时区沿用 3.9.2 第 1 条）：
+
+- 当天还没有日记就新开一篇 ``journal-<日期>.md``；
+- 当天这一篇超过 3000 字时另开一篇，文件名按开篇时的时段加后缀：
+  ``-morning``（6–12 点）、``-afternoon``（12–18 点）、``-evening``
+  （18–24 点）、``-night``（0–6 点）；
+- 同一时段又写满，再加序号：``journal-<日期>-morning-2.md``。
+
+日记在索引里不占单独一行：非日记行保持原顺序，日记折叠成索引末尾的一
+个块——最近两篇各占一行，再加一行汇总。注入通道超出 200 行 / 25KB 时
+日记块整块最先让位（见 core/index_view.py），不显示半截日记目录。
 
 判定规则（任一成立即为日记）：
 - frontmatter 的 type 是 journal；
@@ -18,13 +25,30 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, tzinfo
 
 JOURNAL_TYPE = "journal"
 # 索引里保留最近几篇日记各占一行；其余只进汇总
 RECENT_ENTRIES = 2
 
 JOURNAL_DATE_RE = re.compile(r"^journal-(\d{4}-\d{2}-\d{2})")
-_HEADING_DATE_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$", re.M)
+_DAY_HEADING_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})\s*$", re.M)
+# 一天之内的发文时段：night 0–6、morning 6–12、afternoon 12–18、evening 18–24
+PERIODS = (
+    ("night", 0, 6),
+    ("morning", 6, 12),
+    ("afternoon", 12, 18),
+    ("evening", 18, 24),
+)
+_PERIOD_ORDER = {name: index for index, (name, _start, _end) in enumerate(PERIODS)}
+# 当天的分篇文件名：journal-<日期>[-<时段>[-<序号>]]
+_DAILY_NAME_RE = re.compile(
+    r"^journal-(?P<date>\d{4}-\d{2}-\d{2})"
+    r"(?:-(?P<period>night|morning|afternoon|evening)"
+    r"(?:-(?P<serial>\d+))?"
+    r"|-(?P<legacy_serial>\d+))?\.md$",
+    re.I,
+)
 _TARGET_RE = re.compile(r"\]\(([^()\s]+\.md)\)")
 _SUMMARY_PREFIX = "- 日记共 "
 _SUMMARY_MARK = "不自动召回"
@@ -40,7 +64,7 @@ class JournalEntry:
     date: str = ""
     # 没有日期时按最近修改排序
     updated: float = 0.0
-    # 这篇日记覆盖的日期范围（最早的 ## 日期小标题 ~ 最近一次更新）
+    # 这篇日记覆盖的日期范围（最早的 ## 日期小标题 ~ 最晚的日期）
     start_date: str = ""
     end_date: str = ""
 
@@ -64,61 +88,127 @@ def journal_date(name: str) -> str:
     return match.group(1) if match else ""
 
 
+def daily_name(date: str) -> str:
+    """一天的第一篇日记文件名：journal-<日期>.md。"""
+    return f"journal-{date}.md"
+
+
+def period_of(now: float, tz: tzinfo | None = None) -> str:
+    """开篇时的时段名；tz 为 None 时用本机时区（与插件其他日期逻辑一致）。"""
+    hour = datetime.fromtimestamp(now, tz).hour
+    for name, start, end in PERIODS:
+        if start <= hour < end:
+            return name
+    return "night"
+
+
+def journal_order(name: str) -> tuple[int, int, str]:
+    """当天几篇日记的先后顺序：无后缀 → 旧版数字后缀 → 各时段及序号。
+
+    整理记忆会重写旧日记、刷新 updated，所以当天该接着哪一篇写不能看
+    mtime，只能按文件名里记录的“开篇先后”判断。
+    """
+    match = _DAILY_NAME_RE.match(name or "")
+    if match is None:
+        return (0, 0, name or "")
+    if match.group("legacy_serial"):
+        return (1, int(match.group("legacy_serial")), name)
+    if not match.group("period"):
+        return (0, 0, name)
+    order = 2 + _PERIOD_ORDER.get(match.group("period").lower(), len(PERIODS))
+    return (order, int(match.group("serial") or 1), name)
+
+
+def next_daily_name(
+    date: str,
+    now: float,
+    tz: tzinfo | None = None,
+    existing: set[str] | None = None,
+) -> str:
+    """当天需要另开一篇时的文件名。
+
+    当天还没有日记时用无后缀的 ``journal-<日期>.md``；已经有这一篇时按
+    开篇时的时段加后缀，同一时段已有文件就依次加 -2、-3…。
+    """
+    names = {str(name).lower() for name in (existing or set())}
+    base = f"journal-{date}"
+    if f"{base}.md" not in names:
+        return f"{base}.md"
+    prefix = f"{base}-{period_of(now, tz)}"
+    candidate = f"{prefix}.md"
+    if candidate not in names:
+        return candidate
+    serial = 2
+    while f"{prefix}-{serial}.md" in names:
+        serial += 1
+    return f"{prefix}-{serial}.md"
+
+
 def heading_dates(text: str) -> list[str]:
     """正文里的 `## YYYY-MM-DD` 小标题日期（去重保序）。"""
     dates: list[str] = []
-    for date in _HEADING_DATE_RE.findall(text or ""):
+    for date in _DAY_HEADING_RE.findall(text or ""):
         if date not in dates:
             dates.append(date)
     return dates
 
 
-def last_heading_date(text: str) -> str:
-    """正文里最后一个 `## YYYY-MM-DD` 小标题的日期；没有返回空串。"""
-    dates = heading_dates(text)
-    return dates[-1] if dates else ""
+def split_days(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """把多天混写的日记正文按日期小标题切开。
 
-
-def content_date(name: str, text: str) -> str:
-    """这篇日记“记到哪一天”：文件名日期与正文小标题日期里较大的那个。
-
-    选“最近一篇”必须看这个，不能看 frontmatter 的 updated：整理记忆会重写
-    旧日记、把 updated 刷成当前时间，按 updated 选会让旧日记永远排在前面，
-    后续每天的流水都追加到那一篇里。没有日期可用时返回空串。
+    返回 ``(第一个日期标题之前的正文, [(日期, 该日正文), …])``。每天的
+    正文从 ``## 日期`` 标题行开始，到下一个日期标题为止，原文措辞与段落
+    顺序不变；同一天出现多个标题时合并到第一次出现的位置，只保留一个
+    标题行。没有日期标题时返回 (整段正文, [])。
     """
-    days = [date for date in (journal_date(name), last_heading_date(text)) if date]
-    return max(days) if days else ""
+    body = text or ""
+    matches = list(_DAY_HEADING_RE.finditer(body))
+    if not matches:
+        return body.strip("\n"), []
+    preamble = body[: matches[0].start()].strip("\n")
+    sections: list[tuple[str, str]] = []
+    slot_by_date: dict[str, int] = {}
+    for position, match in enumerate(matches):
+        end = (
+            matches[position + 1].start()
+            if position + 1 < len(matches)
+            else len(body)
+        )
+        date = match.group(1)
+        content = body[match.end() : end].strip("\n")
+        if date in slot_by_date:
+            slot = slot_by_date[date]
+            old_date, old_piece = sections[slot]
+            if content:
+                sections[slot] = (old_date, f"{old_piece}\n\n{content}")
+            continue
+        slot_by_date[date] = len(sections)
+        sections.append(
+            (date, f"## {date}\n\n{content}" if content else f"## {date}")
+        )
+    return preamble, sections
+
+
+def entry_span(name: str, text: str, updated: float) -> tuple[str, str]:
+    """一篇日记的日期范围。
+
+    按日分篇后每篇只记一天；旧的多天混写日记在正文里带多个日期小标题，
+    索引里显示最早的标题到最晚的标题。完全没有日期时退回文件名日期与
+    最近修改时间，避免整理类文件在汇总里没有日期可写。
+    """
+    dates = heading_dates(text)
+    file_date = journal_date(name)
+    dated = [date for date in (file_date, *dates) if date]
+    if dated:
+        return min(dated), max(dated)
+    fallback = file_date or _updated_date(updated)
+    return fallback, fallback
 
 
 def _updated_date(updated: float) -> str:
     if updated <= 0:
         return ""
     return time.strftime("%Y-%m-%d", time.localtime(updated))
-
-
-def entry_span(name: str, text: str, updated: float) -> tuple[str, str]:
-    """一篇日记的日期范围：最早的日期小标题（没有就用文件名日期）到最近更新。
-
-    写日记时每天会加 `## YYYY-MM-DD`，一篇日记可能跨好几天；
-    索引里的日期范围要能看出它从哪天记到哪天。没有小标题时退回文件名
-    日期与最近修改时间。
-    """
-    dates = heading_dates(text)
-    file_date = journal_date(name)
-    start = min(dates) if dates else file_date
-    if dates:
-        # 有日期小标题：这篇日记跨了好几天，结束日期取最近一次更新
-        end = _updated_date(updated) or max(dates)
-    else:
-        # 没有日期小标题：文件名日期就是它记的那一天
-        end = file_date or _updated_date(updated)
-    if not start:
-        start = end
-    if not end:
-        end = start
-    if start and end and end < start:
-        end = start
-    return start, end
 
 
 def _entry_span(entry: JournalEntry) -> tuple[str, str]:

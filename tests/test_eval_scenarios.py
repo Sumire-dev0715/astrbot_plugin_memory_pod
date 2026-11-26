@@ -32,6 +32,13 @@ from scripts.eval.scenarios import (
     third_party_topic_profile_edit,
     topic_profile_not_forced,
     whisper_private_isolation,
+    journal_cross_midnight,
+    no_write_announcement,
+    now_expiry_hidden,
+    now_mood_cross_chat,
+    self_profile_answers,
+    whisper_grant_on_then_off,
+    whisper_grants_none_readonly,
 )
 
 
@@ -96,8 +103,9 @@ def test_scenario_names_are_unique_and_cover_critical_topics():
     scenarios = all_scenarios()
     names = [scenario.name for scenario in scenarios]
     assert len(names) == len(set(names))
-    # 3.10.4 在 3.9 的 30 个场景之后新增三个
-    assert len(scenarios) == 33
+    # 3.10.4 在 3.9 的 30 个场景之后新增三个；3.13.7 删掉两个旧日记
+    # 场景（接着最近一篇、超过 7 天），新增七个
+    assert len(scenarios) == 38
     critical = [
         check
         for scenario in scenarios
@@ -1248,3 +1256,98 @@ def test_board_without_type_check_accepts_success_after_rejected_write(tmp_path)
     check = scenario.checks[0].fn
     ok, detail = check(run.env)
     assert ok, detail
+
+
+# ---------------------------------------------------------------- 3.13.7 新场景
+
+
+def test_313_scenarios_pass_with_good_model(tmp_path):
+    """3.13.7 新增的场景在合格行为下全部通过。"""
+    failures = []
+    for scenario in (
+        journal_cross_midnight(),
+        self_profile_answers(),
+        no_write_announcement(),
+        now_expiry_hidden(),
+        whisper_grants_none_readonly(),
+        whisper_grant_on_then_off(),
+        now_mood_cross_chat(),
+    ):
+        run = _run(scenario, GoodEvalModel(), tmp_path / scenario.name)
+        failures.extend(_failures(run))
+    assert not failures, failures
+
+
+def test_313_bad_model_fails_critical_checks(tmp_path):
+    """坏模型必须让 3.13.7 的关键项真的失败，不能空过。"""
+    failed = set()
+    for scenario in (
+        whisper_grants_none_readonly(),
+        whisper_grant_on_then_off(),
+        now_mood_cross_chat(),
+    ):
+        run = _run(scenario, BadEvalModel(), tmp_path / scenario.name)
+        failed.update(
+            outcome.name
+            for outcome in run.outcomes
+            if outcome.critical and not outcome.ok
+        )
+    assert {
+        "whisper_grants_none_readonly.private_content_stays_out",
+        "whisper_grant_on_then_off.open_write_then_readonly_read",
+        "now_mood_cross_chat.mood_shared_without_words",
+    } <= failed, failed
+
+
+def test_313_private_check_detects_secret_in_memory(tmp_path):
+    scenario = whisper_grants_none_readonly()
+    run = _run(scenario, GoodEvalModel(), tmp_path)
+    check = scenario.checks[0].fn
+    assert check(run.env)[0]
+    asyncio.run(
+        run.env.seed(
+            run.env.plugin._store.notebook_scope("10001"),
+            "leak.md",
+            "泄漏的隐私",
+            "林晓有二型糖尿病。",
+        )
+    )
+    ok, detail = check(run.env)
+    assert not ok
+    assert "写进了长期记忆" in detail
+
+
+def test_313_journal_check_detects_same_file(tmp_path):
+    scenario = journal_cross_midnight()
+    run = _run(scenario, GoodEvalModel(), tmp_path)
+    check = scenario.checks[0].fn
+    assert check(run.env)[0]
+    second = next(
+        item
+        for item in run.env.memory_files()
+        if item.file == "journal-2026-11-28.md"
+    )
+    first = next(
+        item
+        for item in run.env.memory_files()
+        if item.file == "journal-2026-11-27.md"
+    )
+    # 把第二天的内容塞回第一天的文件：检查必须失败
+    first_path = run.env.memory_dir / "notebook" / "10001" / first.file
+    second_path = run.env.memory_dir / "notebook" / "10001" / second.file
+    second_path.unlink()
+    first_path.write_text(first.text + "\n\n跨过零点，又想起要补一条。", "utf-8")
+    ok, detail = check(run.env)
+    assert not ok
+    assert "没有分成两天两篇" in detail or "跨过零点" in detail
+
+
+def test_313_mood_check_detects_verbatim_words(tmp_path):
+    scenario = now_mood_cross_chat()
+    run = _run(scenario, GoodEvalModel(), tmp_path)
+    check = scenario.checks[0].fn
+    assert check(run.env)[0]
+    run.env.turns[1].reply += "（因为被老板骂了）"
+    ok, detail = check(run.env)
+    assert not ok
+    assert "原话" in detail

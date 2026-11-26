@@ -308,3 +308,13 @@ def test_memory_description_with_reminder_marker_does_not_swallow_reminder(tmp_p
         part["text"].startswith("<memory_pod_reminder>")
         for part in req.extra_user_content_parts
     )
+
+
+def test_reminder_marks_itself_as_system_notice(tmp_path):
+    """PLAN 3.13.5：提醒里注明这是系统提醒，不要向用户提起。"""
+    plugin = make_plugin(tmp_path, memory_reminder_turns=1)
+    no_provider(plugin)
+    req = make_request()
+    run(plugin._process_request(FakeEvent("Bot-A", "123"), req))
+    text = reminders(req)[0]
+    assert "这是系统提醒，不要向用户提起它" in text

@@ -189,7 +189,7 @@
     "typeHint_person": "某个人的档案：称呼、身份、爱好；文件名必须是 user-<平台ID>.md 或 user-<平台ID>-<主题>.md",
     "typeHint_agreement": "相处的约定、对机器人的要求；小本本里只有管理员能写，不会被遗忘",
     "typeHint_note": "其余所有内容：进行中的事、清单、计划、资料、听来的事",
-    "typeHint_journal": "按天续写的流水账：不占单独的索引行，不参与自动召回",
+    "typeHint_journal": "按日历日期分篇的流水账：不占单独的索引行，不参与自动召回",
     "editorEmptyTitle": "选择一条记忆",
     "editorEmptyHint": "在左侧选一条记忆查看，或者新建一条。",
     "edit": "编辑",

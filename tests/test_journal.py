@@ -4,7 +4,7 @@ import asyncio
 import time
 from pathlib import Path
 
-from core import consolidate, index_view, journal, memstore, prompts, recall
+from core import consolidate, index_view, injection, journal, memstore, prompts, recall
 from core.memstore import (
     INDEX_FILENAME,
     MemoryHeader,
@@ -524,3 +524,107 @@ def test_block_span_allows_manual_line_after_summary():
     ]
     lines = normal + journal.build_block(entries) + ["# 手工补充"]
     assert journal.block_span(lines, {e.name for e in entries}) == (1, 3)
+
+
+# ---------------------------------------------------------------- 按日分篇（PLAN 3.13.5）
+
+
+def _at(hour: int, minute: int = 0) -> float:
+    return time.mktime((2026, 11, 27, hour, minute, 0, 0, 0, -1))
+
+
+def test_period_of_boundaries():
+    assert journal.period_of(_at(0)) == "night"
+    assert journal.period_of(_at(5, 59)) == "night"
+    assert journal.period_of(_at(6)) == "morning"
+    assert journal.period_of(_at(11, 59)) == "morning"
+    assert journal.period_of(_at(12)) == "afternoon"
+    assert journal.period_of(_at(17, 59)) == "afternoon"
+    assert journal.period_of(_at(18)) == "evening"
+    assert journal.period_of(_at(23, 59)) == "evening"
+
+
+def test_journal_name_accepts_period_and_serial():
+    for name in (
+        "journal-2026-11-27.md",
+        "journal-2026-11-27-morning.md",
+        "journal-2026-11-27-morning-2.md",
+        "journal-2026-11-27-night.md",
+        "journal-2026-11-27-2.md",
+    ):
+        assert journal.is_journal_name(name)
+        assert journal.journal_date(name) == "2026-11-27"
+    # 日期前缀仍然是日记；只是不认识的后缀不会排进当天的分篇顺序
+    assert journal.is_journal_name("journal-2026-11-27-sunset.md")
+    assert journal.journal_order("journal-2026-11-27-sunset.md")[0] == 0
+    assert not journal.is_journal_name("journal-summary.md")
+
+
+def test_next_daily_name_uses_period_then_serial():
+    existing = {"journal-2026-11-27.md"}
+    assert (
+        journal.next_daily_name("2026-11-27", _at(9), existing=existing)
+        == "journal-2026-11-27-morning.md"
+    )
+    existing.add("journal-2026-11-27-morning.md")
+    assert (
+        journal.next_daily_name("2026-11-27", _at(10), existing=existing)
+        == "journal-2026-11-27-morning-2.md"
+    )
+    existing.add("journal-2026-11-27-morning-2.md")
+    assert (
+        journal.next_daily_name("2026-11-27", _at(11), existing=existing)
+        == "journal-2026-11-27-morning-3.md"
+    )
+    # 别的时段从自己的无序号文件开始
+    assert (
+        journal.next_daily_name("2026-11-27", _at(13), existing=existing)
+        == "journal-2026-11-27-afternoon.md"
+    )
+
+
+def test_next_daily_name_starts_with_unsuffixed_file():
+    assert (
+        journal.next_daily_name("2026-11-27", _at(3), existing=set())
+        == "journal-2026-11-27.md"
+    )
+
+
+def test_split_days_keeps_text_and_merges_repeated_dates():
+    text = (
+        "开头的一段说明。\n\n"
+        "## 2026-11-01\n\n第一天。\n\n"
+        "## 2026-11-02\n\n第二天。\n\n"
+        "## 2026-11-01\n\n又回到第一天。"
+    )
+    preamble, sections = journal.split_days(text)
+    assert preamble == "开头的一段说明。"
+    assert sections == [
+        ("2026-11-01", "## 2026-11-01\n\n第一天。\n\n又回到第一天。"),
+        ("2026-11-02", "## 2026-11-02\n\n第二天。"),
+    ]
+
+
+def test_split_days_without_headings():
+    assert journal.split_days("没有日期标题的流水") == ("没有日期标题的流水", [])
+
+
+def test_opening_block_lists_today_and_yesterday_journals():
+    files = injection.journal_files_text(
+        [
+            "小本本/journal-2026-11-27.md",
+            "悄悄话/journal-2026-11-27-morning.md",
+        ],
+        ["小本本/journal-2026-11-26.md"],
+    )
+    block = injection.build_opening_block(
+        "", "", "", [], journal_files=files
+    )
+    assert block is not None
+    assert "# 日记文件" in block
+    assert (
+        "今天：小本本/journal-2026-11-27.md、"
+        "悄悄话/journal-2026-11-27-morning.md"
+    ) in block
+    assert "昨天：小本本/journal-2026-11-26.md" in block
+    assert injection.journal_files_text([], []) == ""

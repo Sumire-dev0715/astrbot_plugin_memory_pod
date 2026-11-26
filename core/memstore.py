@@ -46,9 +46,10 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import tzinfo
 from pathlib import Path
 
-from . import history, index_view, insights, journal, self_profile
+from . import expiry, history, index_view, insights, journal, self_profile
 from . import origin as origin_mod
 
 INDEX_FILENAME = "MEMORY.md"
@@ -85,10 +86,9 @@ MAX_SIGNATURE_CHARS = 100
 # 被拒绝的写入在审计里的动作名（PLAN 3.13.3：悄悄话授权不足的拒绝也要留档）
 AUDIT_DENIED = "deny"
 
-# 日记：最近一篇不超过这么多字、且最后一次更新不超过这么多天，就接着写；
-# 否则新开一篇 journal-<日期>.md，同一天重名时加序号。
+# 日记：当天这一篇超过这么多字就另开一篇，文件名按开篇时的时段加后缀
+# （PLAN 3.13.5）。一天一篇，不再接着前几天写。
 JOURNAL_MAX_CHARS = 3000
-JOURNAL_MAX_AGE_DAYS = 7
 # 单次追加给日记的流水上限；与写入层的单条正文上限一致，超出整条拒绝，
 # 绝不静默截断。
 MAX_JOURNAL_APPEND_CHARS = 8000
@@ -1042,15 +1042,17 @@ class ScopeStore:
         now: float,
         actor: str = "",
         source: str = "",
+        tz: tzinfo | None = None,
         origin_record: origin_mod.Origin | None = None,
         audit: history.AuditContext | None = None,
     ) -> WriteReport:
-        """把一段流水写进日记，写到哪一篇由插件决定（PLAN 3.8.3）。
+        """把一段流水写进当天这一篇日记（PLAN 3.13.5）。
 
-        接着最近一篇写；最近一篇正文超过 JOURNAL_MAX_CHARS 字、或最后一次
-        更新已经过了 JOURNAL_MAX_AGE_DAYS 天、或还没有日记，就新开一篇
-        journal-<当天日期>.md，同一天重名时加序号。每天第一次写进某篇时
-        补一个 `## YYYY-MM-DD` 小标题。模型不需要知道文件名。
+        日记按日历日期写：当天还没有日记就新开一篇 journal-<日期>.md；
+        当天这一篇正文超过 JOURNAL_MAX_CHARS 字时另开一篇，文件名按开篇
+        时的时段加后缀（-morning 6–12、-afternoon 12–18、-evening 18–24、
+        -night 0–6），同一时段又写满时再加序号。时区由调用方传入 AstrBot
+        配置的时区（3.9.2 第 1 条），没传就用本机时区。
 
         追加的段落前由插件加一行来源，如"08:30 小明（群聊）"，只写时间和
         "群聊/私聊"，不写群名（PLAN 3.9.1 第 3 条）。
@@ -1066,52 +1068,35 @@ class ScopeStore:
         stamp_line = origin_mod.journal_line(origin_record)
         if stamp_line:
             text = f"{stamp_line}\n{text}"
-        date = time.strftime("%Y-%m-%d", time.localtime(now))
+        date = expiry.local_date(now, tz).isoformat()
         headers = await asyncio.to_thread(self.headers)
-        journals = [
+        # 只认文件名日期是今天的日记；旧的多天混写文件不再续写，由拆分
+        # 脚本处理（PLAN 3.13.5）。按文件名里的开篇先后选当天最新一篇，
+        # 不看 updated：整理记忆重写旧日记会把它刷成当前时间。
+        today = [
             header
             for header in headers
             if journal.is_journal(header.file, header.type)
+            and journal.journal_date(header.file) == date
         ]
-        latest = None
-        latest_day = ""
-        if journals:
-            days = await asyncio.to_thread(self._journal_content_days, journals)
-            # 按“记到哪一天”选最近一篇，不看 updated：整理记忆重写旧日记会
-            # 把 updated 刷成当前时间，按它选会让流水一直追加到旧篇里
-            latest = max(
-                journals,
-                key=lambda header: (
-                    days.get(header.file, ""),
-                    header.updated,
-                    header.mtime,
-                    header.file,
-                ),
-            )
-            latest_day = days.get(latest.file, "")
+        latest = max(
+            today,
+            key=lambda header: journal.journal_order(header.file),
+            default=None,
+        )
         if latest is not None:
             content = await self.read(latest.file) or ""
             body_chars = len(parse_memory(content).body)
-            if latest_day:
-                # 最后一次记录的那一天结束之后过了多久：日记的“新旧”由它决定
-                last_moment = time.mktime(time.strptime(latest_day, "%Y-%m-%d")) + 86400.0
-                age_seconds = now - last_moment
-            else:
-                age_seconds = now - latest.updated if latest.updated else None
+            headings = journal.heading_dates(content)
             heading_cost = (
                 0
-                if journal.last_heading_date(content) == date
+                if headings and headings[-1] == date
                 else len(f"## {date}") + 4
             )
-            if (
-                content
-                and body_chars + len(text) + heading_cost + 2 <= JOURNAL_MAX_CHARS
-                and age_seconds is not None
-                and age_seconds <= JOURNAL_MAX_AGE_DAYS * 86400.0
-            ):
+            if content and body_chars + len(text) + heading_cost + 2 <= JOURNAL_MAX_CHARS:
                 block = (
                     f"\n\n{text}"
-                    if journal.last_heading_date(content) == date
+                    if headings and headings[-1] == date
                     else f"\n\n## {date}\n\n{text}"
                 )
                 report = await self.edit(
@@ -1128,7 +1113,9 @@ class ScopeStore:
                 report.file = latest.file
                 report.new = False
                 return report
-        name = self._new_journal_name(now)
+        name = journal.next_daily_name(
+            date, now, tz, {header.file for header in headers}
+        )
         content = compose_memory(
             name[: -len(MEMORY_FILE_SUFFIX)],
             f"{date} 的日记",
@@ -1148,36 +1135,6 @@ class ScopeStore:
         report.file = name
         report.new = report.ok
         return report
-
-    def _journal_content_days(self, headers: list[MemoryHeader]) -> dict[str, str]:
-        """每篇日记“记到哪一天”（文件名日期与最后一个小标题日期取大）。
-
-        读不出来的日记当作没有日期，让它排在后面；写入时自然不会被选中。
-        """
-        days: dict[str, str] = {}
-        for header in headers:
-            text = ""
-            try:
-                text = (self.root / header.file).read_text("utf-8")
-            except (OSError, UnicodeDecodeError):
-                pass
-            day = journal.content_date(header.file, text)
-            if day:
-                days[header.file] = day
-        return days
-
-    def _new_journal_name(self, now: float) -> str:
-        """新日记文件名：journal-<日期>.md；同一天重名时依次加 -2、-3…"""
-        date = time.strftime("%Y-%m-%d", time.localtime(now))
-        base = f"journal-{date}"
-        name = f"{base}.md"
-        if not self.exists(name):
-            return name
-        for index in range(2, 100):
-            name = f"{base}-{index}.md"
-            if not self.exists(name):
-                return name
-        return f"{base}-{int(now)}.md"
 
     @staticmethod
     def _read_if_exists(path: Path) -> str | None:

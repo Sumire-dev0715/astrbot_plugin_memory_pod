@@ -347,3 +347,33 @@ def test_legacy_types_are_rendered_as_note_and_person_by_filename(tmp_path):
     assert block is not None
     assert "notebook/legacy.md（note｜" in block
     assert "旧类型的内容" in block
+
+
+def test_opening_lists_today_and_yesterday_journal_files(tmp_path, monkeypatch):
+    """开头块列出今天与昨天的日记文件名，方便跨零点读昨天那篇（3.13.5）。"""
+    import time
+
+    fixed = time.mktime((2026, 11, 27, 10, 0, 0, 0, 0, -1))
+    monkeypatch.setattr(main.time, "time", lambda: fixed)
+    plugin = make_plugin(tmp_path)
+    notebook = plugin._store.notebook_scope("Bot-A")
+    for name in (
+        "journal-2026-11-27.md",
+        "journal-2026-11-27-morning.md",
+        "journal-2026-11-26.md",
+    ):
+        run(
+            notebook.write(
+                name,
+                thing(name[:-3], description=f"{name[:-3]} 的日记", mem_type="journal"),
+            )
+        )
+    event = FakeEvent("Bot-A", sender_id="123")
+    opening = run(plugin._index_block(main.RuntimeSession(), event))
+    assert opening
+    assert "# 日记文件" in opening
+    assert (
+        "今天：小本本/journal-2026-11-27.md、"
+        "小本本/journal-2026-11-27-morning.md"
+    ) in opening
+    assert "昨天：小本本/journal-2026-11-26.md" in opening

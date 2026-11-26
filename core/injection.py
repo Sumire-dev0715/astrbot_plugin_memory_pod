@@ -34,6 +34,11 @@ PROFILE_HEADING = "# 私聊人物档案"
 BOARD_HEADING = "# 留言板"
 NOTEBOOK_HEADING = "# 小本本索引"
 WHISPER_HEADING = "# 这段对话的悄悄话索引"
+# 今天与昨天的日记文件名（PLAN 3.13.5）：方便跨零点时她去读昨天的
+JOURNAL_HEADING = "# 日记文件"
+JOURNAL_TODAY_PREFIX = "今天："
+JOURNAL_YESTERDAY_PREFIX = "昨天："
+JOURNAL_SEP = "、"
 # 私聊开头块里写明当前会话的悄悄话状态（PLAN 3.13.3）：让她写之前就知道
 WHISPER_STATE_HEADING = "# 这段对话的悄悄话"
 WHISPER_STATE_TEXTS = {
@@ -292,6 +297,21 @@ def self_profile_text(content: str | None, limit: int = FILE_CHARS) -> str:
     return body
 
 
+def journal_files_text(today: list[str], yesterday: list[str]) -> str:
+    """开头块里的日记文件清单：今天、昨天各一行，只列文件名不读正文。
+
+    调用方传进来的条目带作用域前缀（如 ``小本本/journal-<日期>.md``），
+    同一天有多篇（按时段分篇）时按顺序用顿号排开。两天都没有日记时返回
+    空串，开头块不出现空的日记段。
+    """
+    lines: list[str] = []
+    if today:
+        lines.append(JOURNAL_TODAY_PREFIX + JOURNAL_SEP.join(today))
+    if yesterday:
+        lines.append(JOURNAL_YESTERDAY_PREFIX + JOURNAL_SEP.join(yesterday))
+    return "\n".join(lines)
+
+
 def build_opening_block(
     board: str,
     notebook_index: str,
@@ -300,19 +320,24 @@ def build_opening_block(
     now: float | None = None,
     whisper_status: str = "",
     self_profile: str = "",
+    journal_files: str = "",
 ) -> str | None:
-    """拼开头块：自我设定、悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
+    """拼开头块：自我设定、悄悄话状态、日记文件、留言板、索引、人物档案。
 
     所有部分都是空时返回 None（不注入空块）。self_profile 是 self.md 的
     正文，常驻私聊会话的开头块（PLAN 3.13.4）；群聊保持现状，不注入。
-    whisper_status 只由私聊传入，群聊留空；留言板由 render_board_notices
-    渲染好传进来，本函数只负责分段与包裹数据标记。
+    whisper_status 只由私聊传入，群聊留空；journal_files 是今天与昨天的
+    日记文件清单（PLAN 3.13.5，private 与群聊都可以列出可读的日记文件）。
+    留言板由 render_board_notices 渲染好传进来，本函数只负责分段与包裹
+    数据标记。
     """
     sections: list[str] = []
     if self_profile.strip():
         sections.append(f"{SELF_HEADING}\n{self_profile.strip()}")
     if whisper_status.strip():
         sections.append(whisper_status.strip())
+    if journal_files.strip():
+        sections.append(f"{JOURNAL_HEADING}\n{journal_files.strip()}")
     if board.strip():
         sections.append(board.strip())
     if notebook_index.strip():

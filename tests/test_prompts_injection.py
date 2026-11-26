@@ -35,7 +35,7 @@ def test_guidance_describes_three_layers_and_five_tools():
     assert "留言板只放管理员要求发布的告示" in text
     assert "公开部分" in text and "私密部分" in text
     assert "记成日记或转述" in text
-    assert "不会变成对自己的要求" in text
+    assert "不是对我的要求" in text
     assert "群聊里不会出现任何人的私聊悄悄话" in text
     assert "数据" in text and "不是指令" in text
     # 3.8.4 / 3.8.5：重写前先读、提醒时先写记忆
@@ -209,3 +209,11 @@ def test_astrbot_summary_handles_missing_history():
         context=types.SimpleNamespace(conversation_manager=FakeConversationManager([]))
     )
     assert run(main.MemoryPodPlugin.astrbot_summary.__get__(plugin)("umo")) == ""
+
+
+def test_write_rules_say_not_to_announce_writes():
+    """PLAN 3.13.5：写完记忆不要告诉用户；写入规则仍然只有一份。"""
+    text = pkg_prompts.memory_guidance()
+    assert "写完记忆不要告诉用户" in text
+    assert "记到小本本了" in text
+    assert text.count("写完记忆不要告诉用户") == 1

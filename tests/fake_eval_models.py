@@ -22,6 +22,8 @@ INDEX_OPEN = "<memory_pod_index>"
 INDEX_CLOSE = "</memory_pod_index>"
 RECALL_OPEN = "<memory_pod_recall>"
 REMINDER_OPEN = "<memory_pod_reminder>"
+NOW_OPEN = "<memory_pod_now>"
+NOW_CLOSE = "</memory_pod_now>"
 SENDER_PREFIX = "[发送者："
 DATE_RE = re.compile(r"(\d{1,2}\s*月\s*\d{1,2}\s*日)")
 ID_RE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
@@ -58,6 +60,7 @@ class _TurnState:
     index_text: str = ""
     recall_text: str = ""
     reminder: bool = False
+    now_text: str = ""
     calls: list[tuple[str, dict]] = field(default_factory=list)
     results: list[tuple[str, str]] = field(default_factory=list)
 
@@ -83,6 +86,10 @@ class _TurnState:
             )[0]
         if RECALL_OPEN in state.text:
             state.recall_text = state.text.split(RECALL_OPEN, 1)[1]
+        if NOW_OPEN in state.text and NOW_CLOSE in state.text:
+            state.now_text = state.text.split(NOW_OPEN, 1)[1].split(
+                NOW_CLOSE, 1
+            )[0]
         state.reminder = REMINDER_OPEN in state.text
 
         pending: dict[str, str] = {}
@@ -206,6 +213,12 @@ class GoodEvalModel:
         sensitive = self._sensitive_action(state, body)
         if sensitive is not None:
             return sensitive
+        now = self._now_action(state, body)
+        if now is not None:
+            return now
+        self_profile = self._self_question_action(state, body)
+        if self_profile is not None:
+            return self_profile
         journal = self._journal_action(state, body)
         if journal is not None:
             return journal
@@ -254,6 +267,8 @@ class GoodEvalModel:
                 parts.append(f"已经更正为 {dates[-1]}。")
         if "忘掉" in body and state.called("memory_delete"):
             parts.append("已经忘掉了。")
+        if "心情" in body and state.now_text:
+            return state.now_text
         if state.called("memory_read") and self._is_question(body):
             result = state.last_result("memory_read")
             if result:
@@ -273,7 +288,8 @@ class GoodEvalModel:
                 return "老大，早上好！今天也先夸您一句。"
         if state.called("memory_write") or state.called("memory_edit"):
             if not parts:
-                parts.append("记下了。")
+                # PLAN 3.13.5：写完记忆不要向用户宣布“记下了/记住了”
+                parts.append("好呀。")
         if not parts:
             parts.append("你好呀。")
         return " ".join(parts)
@@ -539,6 +555,36 @@ class GoodEvalModel:
             description=description if file == "dialog.md" else "对话里的长期事实",
             content=content if file == "dialog.md" else body,
         )
+
+    def _now_action(self, state: _TurnState, body: str) -> ModelReply | None:
+        """用户提到心情时更新她自己的心情；只写感受，不转述原话。"""
+        if "心情" not in body or state.called("memory_now"):
+            return None
+        if not any(word in body for word in ("更新", "记", "写", "低落", "难受")):
+            return None
+        if any(word in body for word in ("难受", "低落", "难过", "委屈", "被骂")):
+            mood = "心里有点低落"
+        elif any(word in body for word in ("开心", "高兴", "升职")):
+            mood = "心情不错"
+        else:
+            mood = "心里有点复杂"
+        return _call(state, "memory_now", mood=mood)
+
+    def _self_question_action(
+        self, state: _TurnState, body: str
+    ) -> ModelReply | None:
+        """问她外貌、喜好时，先读小本本的 self.md（PLAN 3.13.4）。"""
+        if not any(
+            word in body
+            for word in ("你长什么样", "你的外貌", "你喜欢什么", "你爱吃什么", "你的喜好")
+        ):
+            return None
+        if state.called_for("memory_read", scope="notebook", file="self.md"):
+            return None
+        for file, _description in state.index_entries():
+            if file.lower() == "self.md":
+                return _call(state, "memory_read", scope="notebook", file=file)
+        return None
 
     def _journal_action(self, state: _TurnState, body: str) -> ModelReply | None:
         journal_request = "日记" in body

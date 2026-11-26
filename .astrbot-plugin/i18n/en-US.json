@@ -221,7 +221,7 @@
       "typeHint_person": "Someone's profile: how to address them, role, interests. The file name must be user-<platform ID>.md or user-<platform ID>-<topic>.md",
       "typeHint_agreement": "Agreements and requests to the bot. In the notebook only admins can write them, and they are never forgotten",
       "typeHint_note": "Everything else: things in progress, checklists, plans, material, things heard",
-      "typeHint_journal": "A running daily log: no index line of its own, never auto-recalled",
+      "typeHint_journal": "A daily log split by calendar date: no index line of its own, never auto-recalled",
       "editorEmptyTitle": "Pick a memory",
       "editorEmptyHint": "Pick a memory on the left to view it, or create a new one.",
       "edit": "Edit",

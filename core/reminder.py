@@ -71,6 +71,7 @@ def build_block(plan: ReminderPlan, every: int) -> str:
         "写进记忆（memory_write 新建或整篇重写、memory_edit 局部修改、"
         "memory_delete 删除），放哪一层按记忆规范判断，然后照常回复。"
         f"另外回顾这段时间，有没有新的喜好、讨厌、经历值得写进 "
-        f"{self_profile.SELF_FILENAME}；没有就不写。\n"
+        f"{self_profile.SELF_FILENAME}；没有就不写。"
+        "这是系统提醒，不要向用户提起它。\n"
         f"{REMINDER_BLOCK_CLOSE}"
     )

@@ -6,7 +6,7 @@ import time
 
 from support import pkg_journal, pkg_memstore, run, thing
 
-NOW = 1_800_000_000.0  # 2027-01-15 20:00（本地时区）附近
+NOW = 1_800_000_000.0  # 2027-01-15 16:00（本地时区）附近
 
 
 def test_store_has_three_layers_and_separate_directories(tmp_path):
@@ -59,9 +59,18 @@ def test_single_file_size_limit(tmp_path):
 # ---------------------------------------------------------------- 日记落篇
 
 
+def _local(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> float:
+    """本地时区的可控时钟；跨零点、时段边界都用它构造。"""
+    return time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
+
+
+def _day_of(moment: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(moment))
+
+
 def test_journal_new_file_then_continue_same_day(tmp_path):
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    date = time.strftime("%Y-%m-%d", time.localtime(NOW))
+    date = _day_of(NOW)
     first = run(store.write_journal("今天认识了一个人", now=NOW))
     assert first.ok and first.new
     assert first.file == f"journal-{date}.md"
@@ -77,100 +86,111 @@ def test_journal_new_file_then_continue_same_day(tmp_path):
     assert "今天认识了一个人" in content and "下午又聊了一次" in content
 
 
-def test_journal_append_that_would_cross_3000_starts_new_file(tmp_path):
+def test_journal_cross_midnight_opens_next_day_file(tmp_path):
+    """跨过零点就写新一天的文件，不再接着昨天那一篇写（PLAN 3.13.5）。"""
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    date = time.strftime("%Y-%m-%d", time.localtime(NOW))
-    first = run(store.write_journal("a" * 2000, now=NOW))
-    assert first.ok
-    # 再写 2000 字会让正文超过 3000，另开一篇，而不是先撑大再新开
-    second = run(store.write_journal("b" * 2000, now=NOW + 1))
+    before = _local(2026, 11, 27, 23, 50)
+    after = _local(2026, 11, 28, 0, 10)
+    first = run(store.write_journal("睡前写一段", now=before))
+    second = run(store.write_journal("零点以后补一段", now=after))
+    assert first.file == "journal-2026-11-27.md"
     assert second.ok and second.new
-    assert second.file == f"journal-{date}-2.md"
-    third = run(store.write_journal("新的流水", now=NOW + 10))
+    assert second.file == "journal-2026-11-28.md"
+    yesterday = run(store.read(first.file))
+    today = run(store.read(second.file))
+    assert yesterday.count("## 2026-11-27") == 1
+    assert "零点以后补一段" not in yesterday
+    assert today.count("## 2026-11-28") == 1
+    assert "零点以后补一段" in today and "睡前写一段" not in today
+
+
+def test_journal_full_file_opens_period_suffixed_file(tmp_path):
+    """当天这一篇写满 3000 字时按时段另开一篇，而不是撑过上限。"""
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    morning = _local(2026, 11, 27, 9, 0)
+    first = run(store.write_journal("a" * 2000, now=morning))
+    assert first.ok and first.file == "journal-2026-11-27.md"
+    # 再写 2000 字会让正文超过 3000，另开一篇；此时是上午
+    second = run(store.write_journal("b" * 2000, now=morning + 600))
+    assert second.ok and second.new
+    assert second.file == "journal-2026-11-27-morning.md"
+    # 这一篇还有空间，就接着写它
+    third = run(store.write_journal("新的流水", now=morning + 1200))
     assert third.ok and not third.new
     assert third.file == second.file
 
 
-def test_journal_older_than_seven_days_starts_new_file(tmp_path):
+def test_journal_same_period_full_adds_serial(tmp_path):
+    """同一时段又写满，按时段加序号；不回到更早的篇里。"""
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    first = run(store.write_journal("七天前", now=NOW))
-    date = time.strftime("%Y-%m-%d", time.localtime(NOW + 8 * 86400))
-    second = run(store.write_journal("八天后", now=NOW + 8 * 86400))
+    morning = _local(2026, 11, 27, 9, 0)
+    run(store.write_journal("a" * 2000, now=morning))
+    run(store.write_journal("b" * 2000, now=morning + 600))
+    third = run(store.write_journal("c" * 2000, now=morning + 1200))
+    assert third.ok and third.new
+    assert third.file == "journal-2026-11-27-morning-2.md"
+    # 序号篇没写满时继续写它，而不是再开一篇
+    fourth = run(store.write_journal("补一句", now=morning + 1800))
+    assert fourth.ok and not fourth.new
+    assert fourth.file == third.file
+
+
+def test_journal_uses_configured_timezone_for_date_and_period(tmp_path):
+    """日期与时段按传入的时区算：UTC 17:30 在 +8 时区已是第二天凌晨。"""
+    from datetime import datetime, timedelta, timezone
+
+    tz = timezone(timedelta(hours=8))
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
+    first_moment = datetime(2026, 11, 27, 17, 30, tzinfo=timezone.utc).timestamp()
+    first = run(
+        store.write_journal("a" * 2000, now=first_moment, tz=tz)
+    )
+    assert first.file == "journal-2026-11-28.md"
+    second_moment = datetime(2026, 11, 27, 17, 40, tzinfo=timezone.utc).timestamp()
+    second = run(
+        store.write_journal("b" * 2000, now=second_moment, tz=tz)
+    )
     assert second.ok and second.new
-    assert second.file == f"journal-{date}.md"
-    assert second.file != first.file
+    assert second.file == "journal-2026-11-28-night.md"
 
 
-def _seed_journal(store, day: str, text: str, written: float) -> str:
-    """造一篇日期为 day、最后写入时间为 written 的日记，返回文件名。"""
-    name = f"journal-{day}.md"
-    run(store.write(name, thing(f"journal-{day}", body=f"## {day}\n\n{text}", mem_type="journal"), now=written))
-    return name
-
-
-def test_journal_picks_latest_by_content_date_not_updated(tmp_path):
-    """整理记忆会重写旧日记、刷新 updated（PLAN 3.12）；选最近一篇不能看它。"""
+def test_journal_ignores_older_multi_day_file(tmp_path):
+    """旧的多天混写文件不再续写；今天照样新开一篇（拆分脚本另有处理）。"""
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    old_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 20 * 86400))
-    new_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
-    old = _seed_journal(store, old_day, "旧流水", NOW - 20 * 86400)
-    new = _seed_journal(store, new_day, "昨天的流水", NOW - 86400)
-    # 整理把旧日记的 updated 刷成当前时间
-    run(store.edit(old, "", "\n\n整理改写", mode="append", now=NOW))
-
-    report = run(store.write_journal("今天的流水", now=NOW))
-    assert report.ok and not report.new
-    assert report.file == new, "应当追加到内容日期最新的一篇，而不是 updated 被刷新的旧日记"
-    content = run(store.read(new))
-    assert "今天的流水" in content
-
-
-def test_journal_stale_content_starts_new_file_even_if_updated_is_fresh(tmp_path):
-    """updated 被整理刷新过，但日记记的已经是十天前：照样另开一篇。"""
-    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    old_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 10 * 86400))
-    old = _seed_journal(store, old_day, "十天前的流水", NOW - 10 * 86400)
-    run(store.edit(old, "", "\n\n整理改写", mode="append", now=NOW))
-
-    today = time.strftime("%Y-%m-%d", time.localtime(NOW))
-    report = run(store.write_journal("今天的流水", now=NOW))
+    old = "journal-2026-11-25.md"
+    body = "## 2026-11-25\n\n旧流水\n\n## 2026-11-26\n\n昨天的流水"
+    run(
+        store.write(
+            old,
+            thing("journal-2026-11-25", body=body, mem_type="journal"),
+            now=_local(2026, 11, 26, 22, 0),
+        )
+    )
+    report = run(store.write_journal("今天的流水", now=_local(2026, 11, 27, 10, 0)))
     assert report.ok and report.new
-    assert report.file == f"journal-{today}.md"
+    assert report.file == "journal-2026-11-27.md"
+    assert "今天的流水" not in (run(store.read(old)) or "")
 
 
-def test_journal_heading_date_beats_file_name(tmp_path):
-    """文件名日期旧、正文小标题更新时，按小标题算出“记到哪一天”。"""
+def test_journal_ignores_stale_numbered_file(tmp_path):
+    """当天已有旧版数字后缀文件时，按开篇时段重新起名并加序号。"""
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    file_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 20 * 86400))
-    last_day = time.strftime("%Y-%m-%d", time.localtime(NOW - 86400))
-    name = f"journal-{file_day}.md"
-    body = f"## {file_day}\n\n旧流水\n\n## {last_day}\n\n补记的流水"
-    run(store.write(name, thing(f"journal-{file_day}", body=body, mem_type="journal"), now=NOW - 86400))
-
-    report = run(store.write_journal("今天的流水", now=NOW))
-    assert report.ok and not report.new
-    assert report.file == name
-
-
-def test_content_date_takes_the_later_of_name_and_heading():
-    assert pkg_journal.content_date("journal-2026-10-29.md", "## 2026-10-29\n\n## 2026-11-12") == "2026-11-12"
-    assert pkg_journal.content_date("journal-2026-10-29.md", "## 2026-10-28") == "2026-10-29"
-    assert pkg_journal.content_date("笔记.md", "## 2026-11-12") == "2026-11-12"
-    assert pkg_journal.content_date("笔记.md", "没有日期") == ""
-
-
-def test_journal_same_day_duplicate_gets_serial(tmp_path):
-    store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
-    date = time.strftime("%Y-%m-%d", time.localtime(NOW))
-    # 直接占住当天的无序号文件，模拟它已经很旧/超长而不能再续写
-    run(store.write(f"journal-{date}.md", thing(f"journal-{date}", body="x" * 4000, mem_type="journal")))
-    report = run(store.write_journal("新的一篇", now=NOW))
+    moment = _local(2026, 11, 27, 20, 0)
+    # 直接占住当天的无序号文件，模拟它已经写满
+    run(
+        store.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", body="x" * 4000, mem_type="journal"),
+            now=moment,
+        )
+    )
+    report = run(store.write_journal("新的一篇", now=moment))
     assert report.ok and report.new
-    assert report.file == f"journal-{date}-2.md"
+    assert report.file == "journal-2026-11-27-evening.md"
 
 
 def test_journal_is_folded_in_index(tmp_path):
-    date = time.strftime("%Y-%m-%d", time.localtime(NOW))
+    date = _day_of(NOW)
     store = pkg_memstore.MemoryStore(tmp_path / "memories").notebook_scope("Bot-A")
     run(store.write("note.md", thing("note", body="普通记忆")))
     run(store.write_journal("第一篇", now=NOW))

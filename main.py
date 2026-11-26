@@ -39,7 +39,7 @@ import json
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -53,6 +53,7 @@ from .core import (
     history,
     injection,
     insights,
+    journal,
     memstore,
     now as now_state,
     origin,
@@ -1064,6 +1065,27 @@ class MemoryPodPlugin(Star):
             return
         req.prompt = f"{tag}\n{prompts.neutralize_forgery(prompt)}"
 
+    @staticmethod
+    def _journal_refs(
+        scope: str, headers: list[memstore.MemoryHeader], day: date
+    ) -> list[str]:
+        """开头块用的日记引用：某作用域里文件名日期是这一天的日记。
+
+        只认按日期命名的日记文件；type=journal 但没有日期文件名的旧文件
+        无法归到具体哪一天，不进今天/昨天的清单。文件名排序，同一天按时段
+        分篇的顺序稳定。
+        """
+        key = day.isoformat()
+        return [
+            f"{memstore.SCOPE_LABELS[scope]}/{header.file}"
+            for header in sorted(
+                headers,
+                key=lambda item: (journal.journal_order(item.file), item.file),
+            )
+            if journal.is_journal(header.file, header.type)
+            and journal.journal_date(header.file) == key
+        ]
+
     async def _index_block(
         self,
         rt: RuntimeSession,
@@ -1123,19 +1145,34 @@ class MemoryPodPlugin(Star):
         # 索引行也要注明来源：小本本在别的对话里写下的条目，在这个会话的
         # 开头块里不能看起来像本地记录（PLAN 3.9.1 第 4 条）
         current_session = origin.session_hash(umo)
+        notebook_headers = await asyncio.to_thread(notebook_scope.headers)
+        whisper_headers = await asyncio.to_thread(whisper_scope.headers)
         notebook_index = injection.annotate_index(
             notebook_snap.text,
             memstore.SCOPE_NOTEBOOK,
-            await asyncio.to_thread(notebook_scope.headers),
+            notebook_headers,
             current_session,
             now,
         )
         whisper_index = injection.annotate_index(
             whisper_snap.text,
             memstore.SCOPE_WHISPER,
-            await asyncio.to_thread(whisper_scope.headers),
+            whisper_headers,
             current_session,
             now,
+        )
+        # 今天与昨天的日记文件名（PLAN 3.13.5）：跨零点后她知道该去读哪一篇。
+        # 日记仍然不参与召回，这里只列文件名、不带正文。
+        yesterday = today - timedelta(days=1)
+        journal_files = injection.journal_files_text(
+            self._journal_refs(
+                memstore.SCOPE_NOTEBOOK, notebook_headers, today
+            )
+            + self._journal_refs(memstore.SCOPE_WHISPER, whisper_headers, today),
+            self._journal_refs(
+                memstore.SCOPE_NOTEBOOK, notebook_headers, yesterday
+            )
+            + self._journal_refs(memstore.SCOPE_WHISPER, whisper_headers, yesterday),
         )
         profiles: list[injection.MemoryView] = []
         pinned: dict[str, str] = {}
@@ -1151,6 +1188,7 @@ class MemoryPodPlugin(Star):
                 self._whisper_grant_state(event)
             ),
             self_profile=self_text,
+            journal_files=journal_files,
         )
         rt.index_loaded = True
         rt.index_day = today
@@ -2717,6 +2755,7 @@ class MemoryPodPlugin(Star):
             ops,
             actor=self._event_actor(event),
             source=sender_id,
+            tz=self.expiry_timezone(),
             origin_record=self._origin_for(event),
             audit=await self._audit_context(event),
         )
