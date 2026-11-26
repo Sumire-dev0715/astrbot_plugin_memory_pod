@@ -82,6 +82,8 @@ SCOPE_LABELS = {
 }
 # 留言板告示的署名长度上限（"<请求人>（由 <机器人> 代发）"也够用）
 MAX_SIGNATURE_CHARS = 100
+# 被拒绝的写入在审计里的动作名（PLAN 3.13.3：悄悄话授权不足的拒绝也要留档）
+AUDIT_DENIED = "deny"
 
 # 日记：最近一篇不超过这么多字、且最后一次更新不超过这么多天，就接着写；
 # 否则新开一篇 journal-<日期>.md，同一天重名时加序号。
@@ -2026,6 +2028,28 @@ class ScopeStore:
     def audit_entries(self) -> list[dict]:
         """本作用域的全部审计行；管理页按文件显示来源（含群名）时用。"""
         return self._history.audit_entries()
+
+    def record_denied_write(
+        self,
+        file: str,
+        *,
+        reason: str = "",
+        actor: str = "",
+        source: str = "",
+        audit: history.AuditContext | None = None,
+    ) -> None:
+        """记一次被拒绝的写入（PLAN 3.13.3）：只进审计，不留历史、不进回收站。
+
+        文件正文不碰；审计行里的 reason 说明是哪条授权规则拒绝的。
+        """
+        self._history.record(
+            AUDIT_DENIED,
+            (file or "").strip().lstrip("/"),
+            actor=actor,
+            source=source,
+            reason=reason,
+            audit=audit,
+        )
 
     def history_versions(self, name: str) -> list[history.HistoryVersion]:
         """某个文件的历史版本（新的在前）；同步方法，管理页放进线程调用。"""

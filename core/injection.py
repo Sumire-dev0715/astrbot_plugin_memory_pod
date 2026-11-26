@@ -22,7 +22,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import memstore, origin, prompts
+from . import memstore, origin, prompts, whisper_state
 
 # 单条记忆注入的字符上限与整块上限：注入是辅助通道，不能挤占对话本身
 FILE_CHARS = 3000
@@ -33,6 +33,18 @@ PROFILE_HEADING = "# 私聊人物档案"
 BOARD_HEADING = "# 留言板"
 NOTEBOOK_HEADING = "# 小本本索引"
 WHISPER_HEADING = "# 这段对话的悄悄话索引"
+# 私聊开头块里写明当前会话的悄悄话状态（PLAN 3.13.3）：让她写之前就知道
+WHISPER_STATE_HEADING = "# 这段对话的悄悄话"
+WHISPER_STATE_TEXTS = {
+    whisper_state.STATE_ON: "状态：开。可以读写这段私聊的悄悄话。",
+    whisper_state.STATE_READONLY: (
+        "状态：只读。以前写下的悄悄话可以读、会被召回；不能新建、修改或删除。"
+    ),
+    whisper_state.STATE_NONE: (
+        "状态：无。这段私聊没有悄悄话层；私密内容不写进长期记忆，"
+        "只留在这段对话里。"
+    ),
+}
 # 留言板全文的总字数上限；超出的告示只列标题
 BOARD_LIMIT_CHARS = 2000
 
@@ -255,19 +267,34 @@ def render_board_notices(
     return "\n\n".join(lines)
 
 
+def whisper_status_text(state: str) -> str:
+    """私聊开头块里的悄悄话状态段；群聊或不认识的状态返回空串。
+
+    状态是「开 / 只读 / 无」之一，模型据此决定能不能把内容写进悄悄话。
+    """
+    text = WHISPER_STATE_TEXTS.get(str(state or "").strip().lower(), "")
+    if not text:
+        return ""
+    return f"{WHISPER_STATE_HEADING}\n{text}"
+
+
 def build_opening_block(
     board: str,
     notebook_index: str,
     whisper_index: str,
     profiles: list[MemoryView] | None = None,
     now: float | None = None,
+    whisper_status: str = "",
 ) -> str | None:
-    """拼开头块：留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
+    """拼开头块：悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
 
-    四个部分都是空时返回 None（不注入空块）。留言板由 render_board_notices
-    渲染好传进来，本函数只负责分段与包裹数据标记。
+    所有部分都是空时返回 None（不注入空块）。whisper_status 只由私聊传入，
+    群聊留空，行为与以前一样。留言板由 render_board_notices 渲染好传进来，
+    本函数只负责分段与包裹数据标记。
     """
     sections: list[str] = []
+    if whisper_status.strip():
+        sections.append(whisper_status.strip())
     if board.strip():
         sections.append(board.strip())
     if notebook_index.strip():

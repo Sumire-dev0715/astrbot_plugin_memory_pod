@@ -1283,10 +1283,17 @@
       return items;
     }
     ((S.ov && S.ov.whispers) || []).forEach(function (item) {
+      // 只有状态为「开」的私聊能接收搬到悄悄话的文件；群聊没有授权状态，
+      // 行为与以前一样（PLAN 3.13.3）
+      if (item.kind === "private" && item.whisperState !== "on") {
+        return;
+      }
       items.push({
         ref: store.ref("whisper", item.key),
         label: store.sessionTitle(item),
         sub: store.sessionSub(item),
+        kind: item.kind,
+        whisperState: item.whisperState || "",
         selected: false,
       });
     });
@@ -1502,6 +1509,11 @@
           onClick: async function (dlg) {
             if (!picked) {
               ui.toast(t("movePickHint"), "error");
+              return;
+            }
+            // 目标列表已经滤掉不是「开」的私聊；这里再挡一次，防止页面数据过期
+            if (!toNotebook && picked.kind === "private" && picked.whisperState !== "on") {
+              ui.toast(t("whisperAuthMoveBlocked"), "error");
               return;
             }
             const payload = payloadOf();

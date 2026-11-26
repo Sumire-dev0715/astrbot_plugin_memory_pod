@@ -2202,10 +2202,130 @@
     return { el: root };
   }
 
+  // ------------------------------------------------------------ 管理：悄悄话授权
+
+  /** 悄悄话按人授权（PLAN 3.13.3）：列出所有私聊对象，逐个打开、关闭。 */
+  function WhisperAuthSection() {
+    const root = h("div", { class: "detail" });
+    const head = M.detailHead({
+      view: "manage",
+      title: t("manageWhisperAuth"),
+      desc: t("manageWhisperAuthHint"),
+    });
+    root.setAttribute("aria-labelledby", head.id);
+    // 总览没读到：显示加载中或错误，不能把空列表当成"没有私聊对象"
+    const gate = M.overviewGate();
+    if (gate) {
+      ui.replace(root, head.el, gate);
+      return { el: root };
+    }
+    let busy = false;
+
+    function privateChats() {
+      return ((S.ov && S.ov.whispers) || [])
+        .filter(function (item) { return item.kind === "private"; })
+        .sort(function (a, b) {
+          return (b.lastActive || b.updatedAt || 0) - (a.lastActive || a.updatedAt || 0) || a.key.localeCompare(b.key);
+        });
+    }
+
+    async function toggle(item, button) {
+      if (busy) {
+        return;
+      }
+      busy = true;
+      const opening = item.whisperState !== "on";
+      button.setAttribute("aria-disabled", "true");
+      try {
+        const res = await ui.apiPost("whisper/grant", {
+          key: item.key,
+          state: opening ? "on" : "off",
+        });
+        const fallback = opening
+          ? t("whisperAuthOpened")
+          : item.fileCount > 0
+            ? t("whisperAuthClosedReadonly")
+            : t("whisperAuthClosedNone");
+        ui.toast(ui.resultMessage(res, fallback), "info");
+        // 状态一改，开头块下一轮就刷新；页面上的标签与移动目标也跟着更新
+        await store.loadOverview(true);
+        paint();
+      } catch (err) {
+        ui.toast(err.message, "error");
+      } finally {
+        busy = false;
+        if (button.isConnected) {
+          button.removeAttribute("aria-disabled");
+        }
+      }
+    }
+
+    function itemRow(item) {
+      const state = item.whisperState || "none";
+      const on = state === "on";
+      const button = h(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-sm" + (on ? "" : " btn-primary"),
+          "data-fk": "whisper-grant:" + item.key,
+          onclick: function (event) { return toggle(item, event.currentTarget); },
+        },
+        on ? t("whisperAuthClose") : t("whisperAuthOpen")
+      );
+      return h(
+        "div",
+        { class: "item", role: "listitem" },
+        h(
+          "div",
+          { class: "item-row" },
+          h(
+            "div",
+            { class: "item-main" },
+            h("div", { class: "item-title" }, store.sessionTitle(item)),
+            h("div", { class: "item-meta" }, store.sessionSub(item) || t("whisperSub"))
+          ),
+          h(
+            "div",
+            { class: "item-actions" },
+            h(
+              "span",
+              { class: "tag " + (on ? "tag-ok" : "tag-muted") },
+              store.whisperStateLabel(state)
+            ),
+            button
+          )
+        )
+      );
+    }
+
+    function paint() {
+      const items = privateChats();
+      const body = items.length
+        ? h("div", { class: "rows", role: "list" }, items.map(itemRow))
+        : ui.emptyState({
+            icon: "lock",
+            title: t("whisperAuthEmptyTitle"),
+            hint: t("whisperAuthEmptyHint"),
+            compact: true,
+          });
+      ui.replace(
+        root,
+        head.el,
+        ui.notice("info", t("whisperAuthRule")),
+        card(t("manageWhisperAuth"), body)
+      );
+    }
+
+    paint();
+    return { el: root };
+  }
+
   // ------------------------------------------------------------ 管理：列表与详情
 
   const SECTIONS = [
     ["overview", "manageOverview", "manageOverviewHint", "manage"],
+    ["whisperAuth", "manageWhisperAuth", "manageWhisperAuthHint", "lock"],
     ["tidy", "manageTidy", "manageTidyHint", "sparkles"],
     ["maint", "manageMaint", "manageMaintHint", "trash"],
     ["transfer", "migrate", "migrateHint", "transfer"],
@@ -2245,6 +2365,9 @@
     const back = function () { MP.app.openManage(m.section, m.section === "tidy" ? { tidySid: "" } : { maintSid: "" }); };
     // 总览没读到（加载中、失败）时这些组件显示的是占位；总览到了以后 id 变了，组件重建
     const ready = M.overviewState();
+    if (m.section === "whisperAuth") {
+      return { id: "manage|whisperAuth|" + S.paneVersion + "|" + ready, create: WhisperAuthSection };
+    }
     if (m.section === "tidy") {
       if (m.tidySid === "all") {
         return { id: "manage|tidy|all|" + S.paneVersion + "|" + ready, create: function () { return TidyAllPanel({ onBack: back }); } };

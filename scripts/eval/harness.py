@@ -1217,7 +1217,19 @@ def build_plugin(env: EvalEnv, client):
     context = EvalContext(
         provider, env.astrbot_config, lambda umo: env.history.get(umo, [])
     )
-    return plugin_cls(context, config)
+    plugin = plugin_cls(context, config)
+    # 既有场景假定私聊悄悄话可写（PLAN 3.8/3.9 的隐私场景）；按人授权
+    # 的场景在 3.13.7 另行编写，这里把本场景出现的私聊发送者都记为「开」。
+    whisper_state = sys.modules.get(
+        f"{astrbot_stub.PLUGIN_PACKAGE}.core.whisper_state"
+    )
+    if whisper_state is not None:
+        for turn in env.scenario.turns:
+            persona = turn.persona
+            plugin._whisper_grants.set_state(
+                persona.platform_id, persona.sender_id, whisper_state.STATE_ON
+            )
+    return plugin
 
 
 async def run_scenario(

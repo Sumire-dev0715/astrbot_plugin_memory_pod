@@ -10,7 +10,7 @@ import json
 import os
 import time
 
-from support import pkg_memstore, pkg_tidy, thing
+from support import pkg_memstore, pkg_tidy, pkg_whisper_state, thing
 
 from test_web_api import body, call, query, route, setup
 
@@ -18,6 +18,8 @@ from test_web_api import body, call, query, route, setup
 def make(tmp_path):
     plugin, dashboard = setup(tmp_path)
     key = pkg_memstore.safe_key("Bot-A:FriendMessage:10001")
+    # 搬到悄悄话的目标默认是「开」：授权不足时的拦截另有用例（PLAN 3.13.3）
+    plugin._whisper_grants.set_state("Bot-A", "10001", "on")
     whisper = plugin._store.whisper_scope_by_key(key)
     notebook = plugin._store.notebook_scope("Bot-A")
     return plugin, dashboard, key, whisper, notebook
@@ -400,3 +402,54 @@ def test_move_create_writes_when_target_is_still_free(tmp_path):
     assert done["data"]["moved"] == 1
     assert "搬来的内容" in call(notebook.read("health.md"))
     assert not (whisper.root / "health.md").exists()
+
+
+# ------------------------------------------------------------ 悄悄话按人授权
+
+
+def test_move_into_private_whisper_requires_open_state(tmp_path):
+    """「移动到悄悄话」只能移到状态为「开」的私聊（PLAN 3.13.3）。"""
+    plugin, dashboard, key, whisper, notebook = make(tmp_path)
+    call(notebook.write("plans.md", thing("plans", description="计划", body="周三评审")))
+    payload = {
+        "from": {"scope": "notebook", "key": "Bot-A"},
+        "to": {"scope": "whisper", "key": key},
+        "file": "plans.md",
+        "conflict": "overwrite",
+    }
+    for state in (
+        pkg_whisper_state.STATE_READONLY,
+        pkg_whisper_state.STATE_NONE,
+    ):
+        plugin._whisper_grants.set_state("Bot-A", "10001", state)
+        result = move(dashboard, **payload)
+        assert result["status"] == "error", result
+        assert "「开」" in result["message"]
+        assert not (whisper.root / "plans.md").exists()
+        assert (notebook.root / "plans.md").is_file()
+
+    plugin._whisper_grants.set_state(
+        "Bot-A", "10001", pkg_whisper_state.STATE_ON
+    )
+    done = move(dashboard, **payload)
+    assert done["status"] == "ok", done
+    assert "周三评审" in call(whisper.read("plans.md"))
+
+
+def test_move_into_group_whisper_is_not_restricted(tmp_path):
+    """群聊没有授权状态，搬到群聊悄悄话的行为与以前一样。"""
+    plugin, dashboard, _, _, notebook = make(tmp_path)
+    group_key = pkg_memstore.safe_key("Bot-A:GroupMessage:900")
+    call(notebook.write("plans.md", thing("plans", description="计划", body="群里的事")))
+    done = move(
+        dashboard,
+        **{
+            "from": {"scope": "notebook", "key": "Bot-A"},
+            "to": {"scope": "whisper", "key": group_key},
+            "file": "plans.md",
+            "conflict": "overwrite",
+        },
+    )
+    assert done["status"] == "ok", done
+    assert done["data"]["moved"] == 1
+    assert not (notebook.root / "plans.md").exists()

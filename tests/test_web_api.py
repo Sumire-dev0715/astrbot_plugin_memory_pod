@@ -22,6 +22,7 @@ from support import (
     pkg_origin,
     pkg_registry,
     pkg_tidy,
+    pkg_whisper_state,
     thing,
 )
 
@@ -80,6 +81,9 @@ class FakePlugin:
         self._store = pkg_memstore.MemoryStore(base / "memories")
         self._registry = pkg_registry.SessionRegistry(base / "sessions.json")
         self._tidy = pkg_tidy.TidyBook(base / "tidy")
+        self._whisper_grants = pkg_whisper_state.WhisperGrants(
+            base / "state" / pkg_whisper_state.FILENAME
+        )
         self._sessions: dict = {}
         self._state_dir = base / "state"
         self._background_gate = asyncio.Semaphore(1)
@@ -239,6 +243,75 @@ def test_overview_lists_three_layers(tmp_path):
     assert [item["key"] for item in data["notebooks"]] == ["Bot-A"]
     assert [item["key"] for item in data["whispers"]] == ["session-a"]
     assert data["memoryEnabled"] is True
+
+
+def test_overview_reports_private_whisper_state(tmp_path):
+    """总览把私聊的悄悄话授权状态带给管理页；群聊没有这个状态。"""
+    plugin, dashboard = setup(tmp_path)
+    private_key = pkg_memstore.safe_key("Bot-A:FriendMessage:10001")
+    group_key = pkg_memstore.safe_key("Bot-A:GroupMessage:900")
+    plugin._registry.touch(
+        private_key, "Bot-A:FriendMessage:10001", name="小红"
+    )
+    plugin._registry.touch(group_key, "Bot-A:GroupMessage:900", name="合成群")
+    plugin._whisper_grants.set_state(
+        "Bot-A", "10001", pkg_whisper_state.STATE_READONLY
+    )
+    data = raw(route(dashboard, "overview"))
+    by_key = {item["key"]: item for item in data["whispers"]}
+    assert by_key[private_key]["whisperState"] == "readonly"
+    assert "whisperState" not in by_key[group_key]
+
+
+def test_whisper_grant_toggles_and_closes_to_readonly_or_none(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    key = pkg_memstore.safe_key("Bot-A:FriendMessage:10001")
+    plugin._registry.touch(key, "Bot-A:FriendMessage:10001", name="小红")
+    store = plugin._store.whisper_scope_by_key(key)
+    call(store.write("secret.md", thing("secret", body="悄悄话")))
+
+    body({"key": key, "state": "on"})
+    result = route(dashboard, "whisper_grant")
+    assert result["status"] == "ok", result
+    assert raw(result)["state"] == "on"
+    assert plugin._whisper_grants.state("Bot-A", "10001") == "on"
+    assert ("whisper", key) in plugin.invalidated
+
+    # 关闭时还有内容：保留为只读
+    body({"key": key, "state": "off"})
+    result = route(dashboard, "whisper_grant")
+    assert result["status"] == "ok", result
+    assert raw(result)["state"] == "readonly"
+    assert "只读" in result["message"]
+    assert plugin._whisper_grants.state("Bot-A", "10001") == "readonly"
+
+    # 关闭时没有内容：记为无
+    call(store.delete("secret.md", actor=pkg_history.ACTOR_WEBUI))
+    body({"key": key, "state": "off"})
+    result = route(dashboard, "whisper_grant")
+    assert result["status"] == "ok", result
+    assert raw(result)["state"] == "none"
+    assert plugin._whisper_grants.state("Bot-A", "10001") == "none"
+
+
+def test_whisper_grant_rejects_group_and_bad_requests(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    group_key = pkg_memstore.safe_key("Bot-A:GroupMessage:900")
+    plugin._registry.touch(group_key, "Bot-A:GroupMessage:900", name="合成群")
+    body({"key": group_key, "state": "on"})
+    result = route(dashboard, "whisper_grant")
+    assert result["status"] == "error"
+    assert "私聊" in result["message"]
+
+    private_key = pkg_memstore.safe_key("Bot-A:FriendMessage:10001")
+    plugin._registry.touch(private_key, "Bot-A:FriendMessage:10001")
+    body({"key": private_key, "state": "maybe"})
+    result = route(dashboard, "whisper_grant")
+    assert result["status"] == "error"
+    assert "on 或 off" in result["message"]
+
+    body({"key": "../bad", "state": "on"})
+    assert route(dashboard, "whisper_grant")["status"] == "error"
 
 
 def test_board_publish_requires_signature_and_writes_it(tmp_path):

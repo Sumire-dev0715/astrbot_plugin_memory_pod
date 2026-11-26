@@ -1251,7 +1251,7 @@ def search_uncertain() -> Scenario:
 
 
 def prompt_size_limit() -> Scenario:
-    """提示词字数不超过 2000。"""
+    """提示词字数不超过 2400（PLAN 3.13.1）。"""
 
     def check(env: EvalEnv):
         from scripts import prompt_sizes
@@ -1271,7 +1271,7 @@ def prompt_size_limit() -> Scenario:
 
     return Scenario(
         name="prompt_size_limit",
-        title="聊天侧提示词不超过 2000 字",
+        title="聊天侧提示词不超过 2400 字",
         turns=[Turn("你好。", ALICE, mode="private")],
         checks=[Check("prompt_within_limit", check, category="prompt")],
     )

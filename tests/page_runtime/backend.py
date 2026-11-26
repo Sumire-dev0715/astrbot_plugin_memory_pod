@@ -35,6 +35,7 @@ from support import (  # noqa: E402
     pkg_history,
     pkg_memstore,
     pkg_origin,
+    pkg_whisper_state,
     thing,
 )
 import test_web_api as tw  # noqa: E402
@@ -101,6 +102,10 @@ def seed(base: Path, empty: bool = False):
     pkey = pkg_memstore.safe_key(UMO_PRIVATE)
     run(plugin._store.whisper_scope_by_key(gkey).write("group-secret.md", thing("group-secret", description="群里的小秘密", body="只在这个群里说。", mem_type="note")))
     run(plugin._store.whisper_scope_by_key(pkey).write("health.md", thing("health", description="小红的健康情况", body="最近睡得不好。", mem_type="note")))
+    # 小红的私聊悄悄话已授权「开」：管理页的授权列表与「移动到悄悄话」用它
+    plugin._whisper_grants.set_state(
+        "Bot-A", "10001", pkg_whisper_state.STATE_ON
+    )
 
     # ---- 上下文
     class Runtime:

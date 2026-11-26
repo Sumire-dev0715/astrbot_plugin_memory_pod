@@ -10,4 +10,5 @@
     prompts.py       —— 注入块、system prompt 规范
     injection.py     —— 注入视图：去 frontmatter、头尾瘦身、标题与档案区
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘
+    whisper_state.py —— 悄悄话按人授权：开 / 只读 / 无与一次性迁移
 """

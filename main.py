@@ -62,6 +62,7 @@ from .core import (
     tidy,
     tokens,
     turns,
+    whisper_state,
     writer,
 )
 from .web_api import MemoryDashboard
@@ -218,6 +219,21 @@ class MemoryPodPlugin(Star):
         self._history_cleanup_at = 0.0
         self._state_dir = data_dir / "state"
         self._registry = registry.SessionRegistry(data_dir / "sessions.json")
+        # 悄悄话按人授权（PLAN 3.13.3）：状态存在 state/ 下，默认「无」；
+        # 加载时把加载前已有悄悄话数据的私聊对象一次性迁移为「只读」
+        self._whisper_grants = whisper_state.WhisperGrants(
+            self._state_dir / whisper_state.FILENAME
+        )
+        try:
+            migrated = self._whisper_grants.migrate(self._whisper_grant_seeds())
+        except OSError as exc:
+            logger.warning(LOG_PREFIX + f"悄悄话授权迁移失败：{exc}")
+        else:
+            if migrated:
+                logger.info(
+                    LOG_PREFIX
+                    + f"悄悄话授权迁移：{migrated} 个已有悄悄话的私聊对象记为只读"
+                )
         self._sessions: OrderedDict[str, RuntimeSession] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
         # 作用域目录 -> 上次遗忘扫描时间
@@ -633,6 +649,50 @@ class MemoryPodPlugin(Star):
         """当前这段对话的悄悄话；目录名是会话目录名（safe_key(UMO)）。"""
         return self._store.whisper_scope(memstore.safe_key(umo))
 
+    def _whisper_grant_seeds(self) -> list[tuple[str, str]]:
+        """已有悄悄话数据的私聊对象 (平台 ID, 对方 QQ)，供一次性迁移使用。
+
+        只认私聊：群聊的悄悄话不参与授权。目录名没有登记记录时按固定
+        格式还原平台与会话 ID；还原不出来的旧目录跳过，不猜。
+        """
+        records = self._registry.all()
+        seeds: list[tuple[str, str]] = []
+        seen: set[tuple[str, str]] = set()
+        for key in self._store.whisper_keys():
+            record = records.get(key)
+            platform, kind, target = registry.guess_from_key(key)
+            if record is not None:
+                platform = record.platform or platform
+                if record.kind != registry.KIND_OTHER:
+                    kind = record.kind
+                target = record.target or target
+            if kind != registry.KIND_PRIVATE or not platform or not target:
+                continue
+            store = self._store.whisper_scope_by_key(key)
+            if store is None:
+                continue
+            if not store.list_files() and not store.forgotten_files():
+                continue
+            pair = (platform, target)
+            if pair not in seen:
+                seen.add(pair)
+                seeds.append(pair)
+        return seeds
+
+    def _whisper_grant_state(self, event: AstrMessageEvent) -> str:
+        """当前私聊对象的悄悄话状态；群聊返回空串（群聊不受授权限制）。
+
+        事件里取不到机器人或对方 ID 时按「无」处理：宁可拒绝写入，也不能
+        在身份不明时把私密内容写进某段悄悄话。
+        """
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        _, kind, _ = registry.parse_umo(umo)
+        if kind != registry.KIND_PRIVATE:
+            return ""
+        sender_id, _ = self._sender_identity(event)
+        platform = self._event_actor(event) or self._platform_of(umo)
+        return self._whisper_grants.state(platform, sender_id)
+
     def _scope_for(
         self, event: AstrMessageEvent, scope: str
     ) -> memstore.ScopeStore | None:
@@ -930,8 +990,10 @@ class MemoryPodPlugin(Star):
         *,
         record_usage: bool = False,
     ) -> str | None:
-        """开头块：留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
+        """开头块：悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
 
+        私聊里第一段写明当前会话的悄悄话状态（开 / 只读 / 无，PLAN 3.13.3），
+        让她写之前就知道；群聊不写这一段，行为与以前一样。
         快照只在对话切换、重置、历史开头被 AstrBot 改动、管理页改动、
         身份变化或跨天后的第一轮刷新；记忆不变时逐轮逐字不变，才能命中
         模型服务的前缀缓存。每天第一轮刷新是为了让过期的留言板告示最晚
@@ -987,7 +1049,14 @@ class MemoryPodPlugin(Star):
         if pin_key:
             profiles, pinned = await self._pinned_profiles(event)
         rt.index_block = injection.build_opening_block(
-            board_text, notebook_index, whisper_index, profiles, now
+            board_text,
+            notebook_index,
+            whisper_index,
+            profiles,
+            now,
+            whisper_status=injection.whisper_status_text(
+                self._whisper_grant_state(event)
+            ),
         )
         rt.index_loaded = True
         rt.index_day = today
@@ -2058,6 +2127,49 @@ class MemoryPodPlugin(Star):
             return "记忆功能已在插件配置中停用。"
         return ""
 
+    async def _whisper_write_refusal(
+        self, event: AstrMessageEvent, file: str
+    ) -> str:
+        """私聊悄悄话不是「开」时拒绝写入；返回回执，允许写入返回空串。
+
+        管理员也不例外（PLAN 3.13.3）。拒绝也要进审计：只记哪个文件、
+        谁、为什么，不碰正文，也不留历史或回收站。「file=journal」同样
+        走这里——日记写进悄悄话也是写悄悄话。
+        """
+        state = self._whisper_grant_state(event)
+        if state in ("", whisper_state.STATE_ON):
+            return ""
+        label = whisper_state.STATE_LABELS.get(
+            state, whisper_state.STATE_LABELS[whisper_state.STATE_NONE]
+        )
+        if state == whisper_state.STATE_READONLY:
+            reason = (
+                f"这段私聊的悄悄话是「{label}」：写入权限已经关掉，"
+                "以前写下的内容还能读、会被召回。"
+            )
+        else:
+            reason = f"这段私聊的悄悄话是「{label}」：还没有开过悄悄话层，不能写。"
+        receipt = (
+            reason
+            + "如果这条内容可以公开，请改记小本本（scope=notebook）；"
+            "如果不方便公开，就不要记，只在对话里说。"
+        )
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        sender_id, _ = self._sender_identity(event)
+        store = self._whisper_scope(umo)
+        try:
+            await asyncio.to_thread(
+                store.record_denied_write,
+                file,
+                reason=reason,
+                actor=self._event_actor(event),
+                source=sender_id,
+                audit=await self._audit_context(event),
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不能改变拒绝本身
+            logger.warning(LOG_PREFIX + "悄悄话拒绝写入的审计失败", exc_info=True)
+        return receipt
+
     @staticmethod
     async def _tool_files(store: memstore.ScopeStore) -> set[str]:
         """作用域里当前在册的文件名；写入层据此判断"新建"还是"已有"。"""
@@ -2265,6 +2377,9 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
+        denied = await self._whisper_write_refusal(event, raw_file)
+        if denied:
+            return denied
         if raw_file.lower() == writer.JOURNAL_TARGET:
             return (
                 "写日记请用 memory_edit（scope=notebook 或 whisper，"
@@ -2386,6 +2501,9 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
+        denied = await self._whisper_write_refusal(event, raw_file)
+        if denied:
+            return denied
         is_journal = raw_file.lower() == writer.JOURNAL_TARGET
         name = writer.JOURNAL_TARGET if is_journal else writer.normalize_file(raw_file)
         files = await self._tool_files(store)
@@ -2468,7 +2586,11 @@ class MemoryPodPlugin(Star):
         store, scope, refused = self._tool_store(event, scope)
         if store is None:
             return refused
-        name = writer.normalize_file((file or "").strip())
+        raw_file = (file or "").strip()
+        denied = await self._whisper_write_refusal(event, raw_file)
+        if denied:
+            return denied
+        name = writer.normalize_file(raw_file)
         files = await self._tool_files(store)
         file_types = await self._tool_file_types(store)
         sender_id, _ = self._sender_identity(event)

@@ -101,7 +101,8 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
   await sleep(60);
   const sections = $$(".row-section").map((r) => text(r));
   console.log("  管理分区:", sections);
-  assert(sections.length === 4, "管理四个分区");
+  assert(sections.length === 5, "管理五个分区");
+  assert(find(".row-section", "悄悄话授权"), "有悄悄话授权分区");
   click(find(".row-section", "概览"));
   await sleep(60);
   console.log("  概览:", text($(".pane-detail")).slice(0, 300));

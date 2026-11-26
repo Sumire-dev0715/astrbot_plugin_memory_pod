@@ -8,9 +8,10 @@
 - 开头块外壳与召回块外壳（块首数据声明、标题与标记，不含具体记忆正文）。
 
 `chat_total` = 记忆规范 + 工具完整 schema（模型实际收到的口径，验收线
-2000 字）。3.8.8 把开头块里的说明也算进聊天侧，所以另给
-`chat_side_total` = chat_total + 开头块外壳 + 召回块外壳，同样不超过
-2000 字；`within_limit` 同时检查两者，任何一个超出都会让脚本返回 1。
+2400 字）。3.8.8 把开头块里的说明也算进聊天侧，所以另给
+`chat_side_total` = chat_total + 开头块外壳 + 召回块外壳；3.13.1 起两条
+验收线都放到 2400 字，`within_limit` 同时检查两者，任何一个超出都会让
+脚本返回 1。
 
 用法：
     python scripts/prompt_sizes.py --json
@@ -31,7 +32,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.eval import astrbot_stub  # noqa: E402
 
-CHAT_LIMIT = 2000
+# PLAN 3.13.1：聊天侧上限从 2000 放宽到 2400。开头块里新增的悄悄话状态
+# 段也占固定文本，算在 chat_side_total 里。
+CHAT_LIMIT = 2400
 
 _ARGS_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*:\s*(.*)$")
 _TYPE_MAP = {"string": "string", "int": "integer", "bool": "boolean", "float": "number"}
@@ -123,9 +126,19 @@ def _index_shell(injection_mod, prompts) -> int:
 
     build_opening_block 的占位留言板不经过 render_board_notices，量不到
     “# 留言板”和“其余告示只列标题…”；人物档案区也只在有档案时出现。
+    私聊开头块的悄悄话状态段（PLAN 3.13.3）也常驻，取最长的一种状态算。
     这里把真实开头块可能出现的固定文本都算进来，取最大值。
     """
-    block = injection_mod.build_opening_block("X", "Y", "Z", [], now=0.0)
+    status = max(
+        (
+            injection_mod.whisper_status_text(state)
+            for state in injection_mod.WHISPER_STATE_TEXTS
+        ),
+        key=len,
+    )
+    block = injection_mod.build_opening_block(
+        "X", "Y", "Z", [], now=0.0, whisper_status=status
+    )
     shell = len(block) - 3  # 三个占位正文
     # 留言板标题与标题后换行；超限提示与提示后换行
     shell += len(injection_mod.BOARD_HEADING) + 1

@@ -115,6 +115,20 @@
       : t("whisperTitle", { name: name });
   }
 
+  /**
+   * 悄悄话授权状态的中文名（PLAN 3.13.3）：开 / 只读 / 无。
+   * 群聊没有授权状态，调用方不要拿它显示群聊。
+   */
+  const WHISPER_STATE_KEYS = {
+    on: "whisperStateOn",
+    readonly: "whisperStateReadonly",
+    none: "whisperStateNone",
+  };
+
+  function whisperStateLabel(state) {
+    return t(WHISPER_STATE_KEYS[state] || "whisperStateNone");
+  }
+
   /** 作用域的完整名称，如"小本本 · Bot-A" */
   function scopeLabel(r) {
     if (!r) {
@@ -353,6 +367,7 @@
     sessionSub: sessionSub,
     scopeLabel: scopeLabel,
     whisperLabel: whisperLabel,
+    whisperStateLabel: whisperStateLabel,
     describeLabel: describeLabel,
     scopesWithFiles: scopesWithFiles,
     allScopes: allScopes,
