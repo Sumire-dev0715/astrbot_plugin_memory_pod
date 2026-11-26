@@ -138,7 +138,7 @@ _GUIDANCE_HEAD = """
 
 {write_rules}
 
-self.md 是你的自我设定，常驻开头块，可直接改写；超过 2500 字提醒精简，超过 3000 字拒绝。
+私聊时 self.md 是你的自我设定，常驻开头块，可直接改写；超过 2500 字提醒精简，超过 3000 字拒绝。
 
 读写：细节先 memory_read，不确定或用户让你搜时用 memory_search；新建或整篇重写用 memory_write（留言板可设 expires），重写前先读最新版本；局部修改用 memory_edit；日记用 file=journal 追加；删除用 memory_delete，进回收站。记住、更正或忘掉时当轮直接写，更正用 memory_edit 改旧值；看到写记忆提醒时回顾最近对话，值得长期记住的按规则分层写入后照常回复；闲聊不写记忆。
 

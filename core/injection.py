@@ -304,9 +304,9 @@ def build_opening_block(
     """拼开头块：自我设定、悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
 
     所有部分都是空时返回 None（不注入空块）。self_profile 是 self.md 的
-    正文，常驻所有会话的开头块（PLAN 3.13.4）；whisper_status 只由私聊
-    传入，群聊留空，行为与以前一样。留言板由 render_board_notices 渲染好
-    传进来，本函数只负责分段与包裹数据标记。
+    正文，常驻私聊会话的开头块（PLAN 3.13.4）；群聊保持现状，不注入。
+    whisper_status 只由私聊传入，群聊留空；留言板由 render_board_notices
+    渲染好传进来，本函数只负责分段与包裹数据标记。
     """
     sections: list[str] = []
     if self_profile.strip():

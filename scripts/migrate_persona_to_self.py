@@ -100,7 +100,7 @@ def merge_bodies(docs: list[tuple[str, str]]) -> tuple[str, int]:
     for heading in order:
         body = "\n\n".join(sections[heading])
         parts.append(f"{heading}\n\n{body}".rstrip())
-    return "\n\n".join(part for part in parts if part).strip("\n") + "\n", len(order)
+    return "\n\n".join(part for part in parts if part).strip("\n"), len(order)
 
 
 def _notebook_dirs(base: Path) -> list[str]:

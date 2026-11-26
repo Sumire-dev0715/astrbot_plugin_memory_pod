@@ -22,9 +22,11 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 
 from .origin import safe_display_name
+from .prompts import neutralize_plugin_tags
 
 FILENAME = "now.json"
 VERSION = 1
@@ -89,9 +91,9 @@ def where_label(name: str) -> str:
     return f"私聊 · {clean}" if clean else "私聊"
 
 
-def format_time(ts: float) -> str:
-    """显示用的时间：本地时区的月-日 时:分。"""
-    return time.strftime("%m-%d %H:%M", time.localtime(ts))
+def format_time(ts: float, tz: tzinfo | None = None) -> str:
+    """显示用的时间：指定时区的月-日 时:分；tz 为 None 时用本机时区。"""
+    return datetime.fromtimestamp(ts, tz).strftime("%m-%d %H:%M")
 
 
 def text_problem(text: str) -> str:
@@ -104,13 +106,18 @@ def text_problem(text: str) -> str:
     return ""
 
 
-def parse_expires(raw: object, now: float) -> tuple[float, str]:
+def parse_expires(
+    raw: object, now: float, tz: tzinfo | None = None
+) -> tuple[float, str]:
     """把到期时间解析成时间戳；空值返回 (0, "")，写坏了返回 (0, 原因)。
 
     支持：
     - 相对时间：``30分钟``、``2小时``、``1天``，或纯数字（按分钟算）；
     - 时间点：``2026-11-28 20:00``、``2026-11-28``、``11-28 20:00``、
       ``20:00``（今天这个点已过就按明天算）。
+
+    相对时间不受时区影响；时间点按 tz 解释，tz 为 None 时用本机时区
+    （与插件其他日期逻辑一样，由调用方传入 AstrBot 配置的时区）。
     """
     text = str(raw or "").strip().replace("：", ":")
     if not text:
@@ -133,28 +140,16 @@ def parse_expires(raw: object, now: float) -> tuple[float, str]:
         return now + minutes * 60, ""
     for fmt in _ABSOLUTE_FORMATS:
         try:
-            parsed = time.strptime(text, fmt)
+            parsed = datetime.strptime(text, fmt)
+            if fmt.startswith("%m-%d"):
+                parsed = parsed.replace(
+                    year=datetime.fromtimestamp(now, tz).year
+                )
+            if fmt in _DATE_ONLY_FORMATS:
+                parsed = parsed.replace(hour=23, minute=59, second=59)
+            ts = parsed.replace(tzinfo=tz).timestamp()
         except ValueError:
             continue
-        if fmt.startswith("%m-%d"):
-            parsed = time.struct_time(
-                (time.localtime(now).tm_year, *parsed[1:])
-            )
-        if fmt in _DATE_ONLY_FORMATS:
-            parsed = time.struct_time(
-                (
-                    parsed.tm_year,
-                    parsed.tm_mon,
-                    parsed.tm_mday,
-                    23,
-                    59,
-                    59,
-                    0,
-                    0,
-                    -1,
-                )
-            )
-        ts = time.mktime(parsed)
         if ts <= now:
             return 0.0, "到期时间必须晚于现在。"
         return ts, ""
@@ -163,12 +158,14 @@ def parse_expires(raw: object, now: float) -> tuple[float, str]:
         hour, minute = int(match.group(1)), int(match.group(2))
         if hour > 23 or minute > 59:
             return 0.0, "到期时间的小时或分钟不合法。"
-        local = time.localtime(now)
-        ts = time.mktime(
-            (local.tm_year, local.tm_mon, local.tm_mday, hour, minute, 0, 0, 0, -1)
-        )
+        local = datetime.fromtimestamp(now, tz)
+        ts = local.replace(
+            hour=hour, minute=minute, second=0, microsecond=0
+        ).timestamp()
         if ts <= now:
-            ts += 86400
+            ts = (local + timedelta(days=1)).replace(
+                hour=hour, minute=minute, second=0, microsecond=0
+            ).timestamp()
         return ts, ""
     return 0.0, (
         "到期时间看不懂；可以写 30分钟、2小时、1天，"
@@ -375,9 +372,18 @@ class NowState:
             return dropped
 
     def remove_status(
-        self, platform: str, index: int, now: float | None = None
+        self,
+        platform: str,
+        index: int,
+        now: float | None = None,
+        snapshot: tuple[Status, ...] = (),
     ) -> tuple[bool, str]:
-        """按显示序号删一条近况；返回 (是否删掉, 回执)。"""
+        """按显示序号删一条近况；返回 (是否删掉, 回执)。
+
+        snapshot 是提示词里显示这一批近况时的顺序。请求期间有近况到期、
+        被另一个私聊增删时，按 snapshot 找到原来那一条；它已经不在了就
+        明确拒绝，绝不按新列表的同一个序号去删另一条。
+        """
         now = time.time() if now is None else now
         with self._lock:
             bot = self._load().get(str(platform or "").strip())
@@ -391,22 +397,34 @@ class NowState:
             indexed = list(enumerate(visible))
             indexed.sort(key=lambda pair: (pair[1].at, pair[0]), reverse=True)
             visible = [item for _, item in indexed]
-            if not 1 <= int(index) <= len(visible):
-                return False, (
-                    f"近况序号超出范围：现在有 {len(visible)} 条。"
-                    if visible
-                    else "现在没有近况可以删。"
-                )
-            target = visible[int(index) - 1]
+            if snapshot:
+                if not 1 <= int(index) <= len(snapshot):
+                    return False, "近况序号超出范围；请按当前显示的列表重新选。"
+                wanted = snapshot[int(index) - 1]
+                target = next((item for item in visible if item == wanted), None)
+                if target is None:
+                    return False, (
+                        "这条近况已经到期或被删除了，序号可能已经变化；"
+                        "请按当前显示的列表重新选。"
+                    )
+            else:
+                if not 1 <= int(index) <= len(visible):
+                    return False, (
+                        f"近况序号超出范围：现在有 {len(visible)} 条。"
+                        if visible
+                        else "现在没有近况可以删。"
+                    )
+                target = visible[int(index) - 1]
             bot.statuses = [item for item in bot.statuses if item is not target]
             self._save()
-            return True, f"已删掉近况：{target.text}"
+            return True, f"已删掉第 {index} 条近况。"
 
 
 def render_block(
     mood: Mood | None,
     statuses: list[Status],
     data_notice: str = "",
+    tz: tzinfo | None = None,
 ) -> str | None:
     """把心情与近况渲染成 _no_save 数据块；都没有返回 None。
 
@@ -421,19 +439,20 @@ def render_block(
     lines.append(NOW_HEADING)
     if mood is not None:
         lines.append(
-            f"心情：{mood.text}（{format_time(mood.at)}，{mood.where or '私聊'}）"
+            f"心情：{neutralize_plugin_tags(mood.text)}"
+            f"（{format_time(mood.at, tz)}，{mood.where or '私聊'}）"
         )
     if statuses:
         lines.append("近况：")
         for index, item in enumerate(statuses, 1):
             expiry = (
-                f"；{format_time(item.expires_at)} 到期"
+                f"；{format_time(item.expires_at, tz)} 到期"
                 if item.expires_at
                 else ""
             )
             lines.append(
-                f"{index}. {item.text}"
-                f"（{format_time(item.at)}，{item.where or '私聊'}{expiry}）"
+                f"{index}. {neutralize_plugin_tags(item.text)}"
+                f"（{format_time(item.at, tz)}，{item.where or '私聊'}{expiry}）"
             )
     lines.append(NOW_BLOCK_CLOSE)
     return "\n".join(lines)

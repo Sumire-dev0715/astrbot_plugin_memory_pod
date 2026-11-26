@@ -130,6 +130,20 @@ def test_existing_self_md_is_not_overwritten(tmp_path):
     assert "persona-appearance.md" in notebook_files(tmp_path)
 
 
+def test_merge_exactly_at_hard_limit_is_allowed(tmp_path):
+    """合并后正文恰好 3000 字（上限）要能写，不能被末尾换行误判成 3001。"""
+    heading = "## 外貌\n\n"
+    body = "字" * (self_profile.HARD_LIMIT - len(heading))
+    seed(tmp_path, files={"persona-appearance.md": body})
+    code = migrate_persona_to_self.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    )
+    assert code == 0
+    content = read(tmp_path)
+    assert content is not None
+    assert len(pkg_memstore.parse_memory(content).body) == self_profile.HARD_LIMIT
+
+
 def test_too_long_merge_is_refused_without_writing(tmp_path):
     seed(
         tmp_path,

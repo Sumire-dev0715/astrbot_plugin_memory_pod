@@ -1367,6 +1367,37 @@ class ScopeStore:
                 audit=audit,
             )
 
+    def _self_content_problem(self, name: str, content: str) -> str:
+        """导入、历史/回收站/遗忘恢复写 self.md 前的守门（PLAN 3.13.4）。
+
+        `_commit` 会顺手把类型改回 note；这些路径是"原样恢复"，不改正文，
+        所以类型不是 note 或正文超过 3000 字时整条拒绝，避免绕过固定文件
+        的规则。
+        """
+        if self.layer != SCOPE_NOTEBOOK or not self_profile.is_self_name(name):
+            return ""
+        doc = parse_memory(content)
+        if doc.type and doc.type != self_profile.SELF_TYPE:
+            return (
+                f"{self_profile.SELF_FILENAME} 的类型固定为 "
+                f"{self_profile.SELF_TYPE}（这份是 {doc.type}），不能恢复或导入"
+            )
+        problem = self_profile.hard_limit_problem(doc.body)
+        if problem:
+            return problem
+        return ""
+
+    def _self_import_problem(self, name: str, entry: ImportEntry) -> str:
+        """导入 self.md 前的守门：固定文件不能以已遗忘副本导入。"""
+        if self.layer != SCOPE_NOTEBOOK or not self_profile.is_self_name(name):
+            return ""
+        if entry.forgotten:
+            return (
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，"
+                "不能作为已遗忘副本导入"
+            )
+        return self._self_content_problem(name, entry.content)
+
     async def _commit(
         self,
         name: str,
@@ -1944,6 +1975,7 @@ class ScopeStore:
             return WriteReport(False, f"没有已遗忘的 {name}")
         if dst.is_file():
             return WriteReport(False, f"同名记忆 {name} 仍在册，无法恢复；请先处理在册的那份")
+        content: str | None = None
         try:
             content = src.read_text("utf-8")
             description = parse_description(content)[0]
@@ -1956,6 +1988,15 @@ class ScopeStore:
                 after_sha1 = hashlib.sha1(src.read_bytes()).hexdigest()
             except OSError as exc:
                 return WriteReport(False, f"恢复 {name} 失败：{exc}")
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+            if content is None:
+                return WriteReport(
+                    False,
+                    f"{self_profile.SELF_FILENAME} 不是 UTF-8 文本，不能恢复",
+                )
+            problem = self._self_content_problem(name, content)
+            if problem:
+                return WriteReport(False, problem)
         try:
             src.replace(dst)
         except OSError as exc:
@@ -2104,6 +2145,9 @@ class ScopeStore:
             )
             if content is None:
                 return WriteReport(False, f"没有这个历史版本：{version}")
+            problem = self._self_content_problem(name, content)
+            if problem:
+                return WriteReport(False, problem)
             path = self.root / name
             current: str | None = None
             current_bytes: bytes | None = None
@@ -2205,6 +2249,9 @@ class ScopeStore:
                         "可以彻底删除这条回收站记录，或从回收站目录手工取回原始字节",
                     )
                 return WriteReport(False, "回收站里没有这个条目")
+            problem = self._self_content_problem(info.file, content)
+            if problem:
+                return WriteReport(False, problem)
             # 索引只是缓存（PLAN 3.12.3）：回收站列表不再列出 MEMORY.md 副本，
             # trash_info 也找不到它们，这里没有"恢复旧索引"的分支
             path = self.root / info.file
@@ -2450,6 +2497,10 @@ class ScopeStore:
             name = (entry.name or "").strip()
             outcome, reason = self._import_outcome(entry, name, policy, seen)
             seen.add(name)
+            problem = self._self_import_problem(name, entry)
+            if problem:
+                results.append(ImportResult(name, IMPORT_INVALID, problem))
+                continue
             results.append(ImportResult(name, outcome, reason))
             if dry_run or outcome in (IMPORT_KEPT, IMPORT_INVALID):
                 continue

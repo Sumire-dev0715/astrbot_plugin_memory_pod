@@ -47,17 +47,48 @@ def write_self(plugin, body: str, platform="Bot-A"):
     )
 
 
-def test_self_profile_is_in_every_opening_block(tmp_path):
-    """self.md 常驻开头块，私聊和群聊都能看到（不靠召回）。"""
+def test_self_profile_is_in_private_opening_block_only(tmp_path):
+    """self.md 常驻私聊开头块、不靠召回；群聊保持现状，不注入私密设定。"""
     plugin = make_plugin(tmp_path)
     body = "我是测试机器人，第一人称的自我设定。"
     write_self(plugin, body)
 
-    for event in (private_event(), group_event()):
-        block = run(plugin._index_block(main.RuntimeSession(), event))
-        assert block is not None
-        assert "# 我自己" in block
-        assert body in block
+    block = run(plugin._index_block(main.RuntimeSession(), private_event()))
+    assert block is not None
+    assert "# 我自己" in block
+    assert body in block
+
+    group_block = run(plugin._index_block(main.RuntimeSession(), group_event()))
+    assert group_block is None or "# 我自己" not in group_block
+    assert body not in (group_block or "")
+
+
+def test_uppercase_self_file_still_shown_in_private_opening(tmp_path):
+    """导入/恢复留下的 SELF.md 在大小写敏感文件系统上也要进私聊开头块。"""
+    plugin = make_plugin(tmp_path)
+    store = notebook(plugin)
+    run(
+        store.write(
+            "SELF.md",
+            pkg_memstore.compose_memory("self", "我的设定", "note", "大写文件名。"),
+        )
+    )
+    block = run(plugin._index_block(main.RuntimeSession(), private_event()))
+    assert block is not None and "大写文件名。" in block
+    # 按固定文件名读取也要找到它
+    assert "大写文件名。" in run(
+        plugin.memory_read(private_event(), "notebook", "self.md")
+    )
+    # 改写同一个文件，不能在大小写敏感文件系统上再写出一份 self.md
+    receipt = run(
+        plugin.memory_write(
+            private_event(), "notebook", "self.md", "note", "我的设定", "改写后。"
+        )
+    )
+    assert "已写入" in receipt and "SELF.md" in receipt
+    files = notebook(plugin).list_files()
+    assert "SELF.md" in files and "self.md" not in files
+    assert "改写后。" in run(store.read("SELF.md"))
 
 
 def test_self_write_refreshes_opening_snapshot(tmp_path):
@@ -132,14 +163,16 @@ def test_self_edit_is_exempt_even_if_file_has_agreement_type(tmp_path):
     """磁盘上的旧文件带着 agreement 类型时，她自己仍然能改（PLAN 3.13.4）。"""
     plugin = make_plugin(tmp_path)
     store = notebook(plugin)
-    run(
-        store.write(
-            "self.md",
-            pkg_memstore.compose_memory(
-                "self", "我的设定", "agreement", "旧的自我设定。"
-            ),
-        )
+    store.root.mkdir(parents=True, exist_ok=True)
+    # 直接写盘，模拟本插件版本之前留下的旧文件（store.write 会先归一化类型）
+    path = store.root / "self.md"
+    path.write_text(
+        pkg_memstore.compose_memory(
+            "self", "我的设定", "agreement", "旧的自我设定。"
+        ),
+        "utf-8",
     )
+    assert pkg_memstore.parse_memory(path.read_text("utf-8")).type == "agreement"
     receipt = run(
         plugin.memory_edit(
             private_event(), "notebook", "self.md", "append", "", "新的补充。"

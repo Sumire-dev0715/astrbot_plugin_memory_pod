@@ -649,6 +649,68 @@ def test_self_file_cannot_be_deleted_or_renamed(tmp_path):
     assert "不能改名" in result["message"]
 
 
+def test_self_history_and_trash_restore_reject_overlimit(tmp_path):
+    """管理页的历史恢复与回收站恢复也不能把超长 self.md 写回去。"""
+    plugin, dashboard = setup(tmp_path)
+    store = plugin._store.notebook_scope("Bot-A")
+    call(
+        store.write(
+            "self.md",
+            pkg_memstore.compose_memory("self", "我的设定", "note", "当前设定。"),
+        )
+    )
+    bad = pkg_memstore.compose_memory("self", "我的设定", "note", "字" * 3001)
+    store._history.save_version("self.md", bad, pkg_history.ACTION_WRITE)
+    version = store.history_versions("self.md")[0]
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "self.md",
+            "version": version.version,
+        }
+    )
+    result = route(dashboard, "history_restore")
+    assert result["status"] == "error"
+    assert "超过 3000" in result["message"]
+
+    path = tmp_path / "bad.md"
+    path.write_text(bad, "utf-8")
+    entry = store._history.move_to_trash(
+        path, "self.md", pkg_history.ACTION_DELETE
+    )
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "entry": entry.entry,
+        }
+    )
+    result = route(dashboard, "trash_restore")
+    assert result["status"] == "error"
+    assert "超过 3000" in result["message"]
+    assert "当前设定。" in call(store.read("self.md"))
+
+
+def test_migrate_scope_rejects_invalid_self_into_notebook(tmp_path):
+    """管理页的「迁移到这里」也不能把超长 self.md 写进小本本。"""
+    plugin, dashboard = setup(tmp_path)
+    src = plugin._store.whisper_scope("src-session")
+    bad = pkg_memstore.compose_memory("self", "我的设定", "note", "字" * 3001)
+    call(src.write("self.md", bad))
+    body(
+        {
+            "from": {"scope": "whisper", "key": "src-session"},
+            "to": {"scope": "notebook", "platform": "Bot-A"},
+            "mode": "copy",
+        }
+    )
+    result = route(dashboard, "migrate_scope")
+    assert result["status"] == "ok"
+    assert result["data"]["counts"]["invalid"] == 1
+    assert not plugin._store.notebook_scope("Bot-A").exists("self.md")
+
+
 def test_file_save_rejects_person_type_filename_mismatch(tmp_path):
     """管理页写入同样执行人物档案的类型/文件名一致性。"""
     plugin, dashboard = setup(tmp_path)

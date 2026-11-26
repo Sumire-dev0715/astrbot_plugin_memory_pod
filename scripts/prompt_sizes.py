@@ -151,7 +151,7 @@ def _index_shell(injection_mod, prompts) -> int:
     build_opening_block 的占位留言板不经过 render_board_notices，量不到
     “# 留言板”和“其余告示只列标题…”；人物档案区也只在有档案时出现。
     私聊开头块的悄悄话状态段（PLAN 3.13.3）也常驻，取最长的一种状态算；
-    self.md 的“# 我自己”标题同样常驻（PLAN 3.13.4）。
+    self.md 的“# 我自己”标题只在私聊开头块出现（PLAN 3.13.4）。
     这里把真实开头块可能出现的固定文本都算进来，取最大值。
     """
     status = max(

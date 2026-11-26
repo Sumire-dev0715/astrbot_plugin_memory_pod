@@ -276,8 +276,20 @@ def validate_operations(
             file
         )
         if is_self:
-            # 固定文件只有一种写法；大小写敏感文件系统上也不会写出第二份
-            file = self_profile.SELF_FILENAME
+            # 固定文件只有一种身份；导入/恢复留下的 SELF.md 也要当作同一个
+            # 文件改写，不能在大小写敏感文件系统上再写出一份 self.md
+            files = files_by_scope.get(scope, set())
+            if self_profile.SELF_FILENAME in files:
+                file = self_profile.SELF_FILENAME
+            else:
+                file = next(
+                    (
+                        item
+                        for item in files
+                        if self_profile.is_self_name(item)
+                    ),
+                    self_profile.SELF_FILENAME,
+                )
         problem = _file_problem(file)
         if problem:
             skipped.append(f"{label}：{problem}")
