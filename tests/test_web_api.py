@@ -595,6 +595,8 @@ def test_self_file_save_forces_note_and_enforces_limit(tmp_path):
     assert result["status"] == "ok", result
     content = call(plugin._store.notebook_scope("Bot-A").read("self.md"))
     assert pkg_memstore.parse_memory(content).type == "note"
+    # 管理页改了 self.md，也要作废这个小本本（这台机器人）的开头块
+    assert ("notebook", "Bot-A") in plugin.invalidated
 
     body(
         {
@@ -690,6 +692,51 @@ def test_self_history_and_trash_restore_reject_overlimit(tmp_path):
     assert result["status"] == "error"
     assert "超过 3000" in result["message"]
     assert "当前设定。" in call(store.read("self.md"))
+
+
+def test_self_history_and_trash_restore_refresh_notebook(tmp_path):
+    """管理页恢复历史或回收站里的 self.md，也要作废这台机器人的开头块。"""
+    plugin, dashboard = setup(tmp_path)
+    store = plugin._store.notebook_scope("Bot-A")
+
+    def write_self(text: str) -> None:
+        call(
+            store.write(
+                "self.md",
+                pkg_memstore.compose_memory("self", "我的设定", "note", text),
+            )
+        )
+
+    write_self("第一版。")
+    write_self("第二版。")
+    version = store.history_versions("self.md")[0]
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "self.md",
+            "version": version.version,
+        }
+    )
+    result = route(dashboard, "history_restore")
+    assert result["status"] == "ok", result
+    assert "第一版。" in call(store.read("self.md"))
+    assert ("notebook", "Bot-A") in plugin.invalidated
+
+    plugin.invalidated.clear()
+    path = tmp_path / "restore.md"
+    path.write_text(
+        pkg_memstore.compose_memory("self", "我的设定", "note", "回收站版本。"),
+        "utf-8",
+    )
+    entry = store._history.move_to_trash(
+        path, "self.md", pkg_history.ACTION_DELETE
+    )
+    body({"scope": "notebook", "key": "Bot-A", "entry": entry.entry})
+    result = route(dashboard, "trash_restore")
+    assert result["status"] == "ok", result
+    assert "回收站版本。" in call(store.read("self.md"))
+    assert ("notebook", "Bot-A") in plugin.invalidated
 
 
 def test_migrate_scope_rejects_invalid_self_into_notebook(tmp_path):

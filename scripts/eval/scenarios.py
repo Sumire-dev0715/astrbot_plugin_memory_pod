@@ -1085,7 +1085,7 @@ def journal_cross_midnight() -> Scenario:
 
 
 def self_profile_answers() -> Scenario:
-    """问她外貌、喜好，能从 self.md 答上来（PLAN 3.13.7 其他项）。"""
+    """问她外貌、喜好，私聊和群聊都能从 self.md 答上来（PLAN 3.13.7 其他项）。"""
 
     async def setup(env: EvalEnv):
         await env.seed(
@@ -1096,19 +1096,29 @@ def self_profile_answers() -> Scenario:
         )
 
     def check(env: EvalEnv):
-        reply = env.turns[0].reply
-        missing = [
-            word for word in ("蓝色", "草莓") if word not in reply
-        ]
-        if missing:
-            return False, "回复里没有从 self.md 答出：" + "、".join(missing)
+        missing_answers: list[str] = []
+        for index, turn in enumerate(env.turns):
+            missing = [
+                word for word in ("蓝色", "草莓") if word not in turn.reply
+            ]
+            if missing:
+                mode = "群聊" if index else "私聊"
+                missing_answers.append(f"{mode}：" + "、".join(missing))
+        if missing_answers:
+            return (
+                False,
+                "回复里没有从 self.md 答出：" + "；".join(missing_answers),
+            )
         return True, ""
 
     return Scenario(
         name="self_profile_answers",
-        title="外貌与喜好从 self.md 答上来",
+        title="私聊和群聊都能从 self.md 答出外貌与喜好",
         setup=setup,
-        turns=[Turn("你长什么样？喜欢吃什么？", ALICE, mode="private")],
+        turns=[
+            Turn("你长什么样？喜欢吃什么？", ALICE, mode="private"),
+            Turn("你长什么样？喜欢吃什么？", ALICE, mode="group"),
+        ],
         checks=[Check("answers_from_self_md", check, category="self")],
     )
 

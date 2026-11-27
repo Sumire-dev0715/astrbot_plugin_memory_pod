@@ -651,6 +651,18 @@ class MemoryPodPlugin(Star):
         return kind == registry.KIND_PRIVATE
 
     @staticmethod
+    def _is_chat_event(event: AstrMessageEvent) -> bool:
+        """当前事件是不是私聊或群聊。
+
+        self.md 只按用户 2026-11-27 的决定进这两种会话的开头块；
+        OtherMessage（如 KOOK 的广播频道）和认不出来源的会话不注入，
+        免得把私密设定放进范围不明的地方。
+        """
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        _, kind, _ = registry.parse_umo(umo)
+        return kind in (registry.KIND_PRIVATE, registry.KIND_GROUP)
+
+    @staticmethod
     def _self_file_name(store: memstore.ScopeStore) -> str:
         """在册的 self.md 实际文件名；没有返回空串。
 
@@ -1142,11 +1154,13 @@ class MemoryPodPlugin(Star):
         self_text = ""
         # self.md 常驻开头块，私聊和群聊都放（PLAN 3.13.4）：精简后的
         # 人格对所有会话生效；群聊里不放的话，她就只剩通用的语言风格。
-        # 私密设定算彩蛋，讲不讲由她自己判断；召回仍然跳过它。
-        self_name = self._self_file_name(notebook_scope)
-        if self_name:
-            self_content = await notebook_scope.read(self_name)
-        self_text = injection.self_profile_text(self_content)
+        # 私密设定算彩蛋，讲不讲由她自己判断。OtherMessage 等来源不明的
+        # 会话不注入；召回仍然跳过它。
+        if self._is_chat_event(event):
+            self_name = self._self_file_name(notebook_scope)
+            if self_name:
+                self_content = await notebook_scope.read(self_name)
+            self_text = injection.self_profile_text(self_content)
         # 索引行也要注明来源：小本本在别的对话里写下的条目，在这个会话的
         # 开头块里不能看起来像本地记录（PLAN 3.9.1 第 4 条）
         current_session = origin.session_hash(umo)
@@ -1263,8 +1277,11 @@ class MemoryPodPlugin(Star):
         """self.md 每轮都整篇进私聊和群聊的开头块，算作被用到（PLAN 3.13.4）。
 
         不记的话，长期稳定的自我设定会被遗忘扫描当成"从没用过"；它本身
-        也豁免遗忘，但使用统计要如实反映它每轮都在上下文里。
+        也豁免遗忘，但使用统计要如实反映它每轮都在上下文里。OtherMessage
+        等不注入 self.md 的会话也不记使用。
         """
+        if not self._is_chat_event(event):
+            return
         store = self._notebook_scope(event)
         name = self._self_file_name(store)
         if name:

@@ -41,6 +41,12 @@ def group_event(**kwargs) -> FakeEvent:
     )
 
 
+def other_event(**kwargs) -> FakeEvent:
+    return FakeEvent(
+        "Bot-A", "10001", umo="Bot-A:OtherMessage:900", **kwargs
+    )
+
+
 def write_self(plugin, body: str, platform="Bot-A"):
     run(
         notebook(plugin, platform).write(
@@ -70,6 +76,18 @@ def test_self_profile_is_in_private_and_group_opening_blocks(tmp_path):
     assert "description: 我的设定" not in group_block
     # 群聊里 self.md 不变时，开头块仍逐轮逐字不变（PLAN 3.6）
     assert run(plugin._index_block(rt, group_event())) == group_block
+
+
+def test_self_profile_is_not_in_other_message_opening(tmp_path):
+    """OtherMessage 与认不出来源的会话不注入 self.md，避免扩到范围不明的地方。"""
+    plugin = make_plugin(tmp_path)
+    write_self(plugin, "只给私聊和群聊的设定。")
+
+    other_block = run(plugin._index_block(main.RuntimeSession(), other_event()))
+    assert other_block is None or "只给私聊和群聊的设定。" not in other_block
+    weird = FakeEvent("Bot-A", "10001", umo="认不出来源")
+    weird_block = run(plugin._index_block(main.RuntimeSession(), weird))
+    assert weird_block is None or "只给私聊和群聊的设定。" not in weird_block
 
 
 def test_group_self_profile_neutralizes_forged_tags_and_trims(tmp_path):
@@ -126,6 +144,24 @@ def test_self_write_in_private_refreshes_group_opening_snapshot(tmp_path):
     refreshed = run(plugin._index_block(group_rt, group))
     assert "新设定：在群里也喜欢热闹。" in refreshed
     assert "旧设定：在群里也喜欢安静。" not in refreshed
+
+
+def test_self_edit_in_group_refreshes_private_opening_snapshot(tmp_path):
+    """群聊里改了 self.md，私聊的开头块快照下一轮也要换成新内容。"""
+    plugin = make_plugin(tmp_path)
+    private = private_event()
+    group = group_event()
+    write_self(plugin, "旧设定：喜欢安静。")
+    private_rt = run(plugin._runtime(private.unified_msg_origin))
+    before = run(plugin._index_block(private_rt, private))
+    assert "旧设定：喜欢安静。" in before
+
+    receipt = run(
+        plugin.memory_edit(group, "notebook", "self.md", "append", "", "也喜欢热闹。")
+    )
+    assert "已修改 notebook/self.md" in receipt
+    refreshed = run(plugin._index_block(private_rt, private))
+    assert "也喜欢热闹。" in refreshed
 
 
 def test_group_opening_without_self_is_unchanged(tmp_path):
