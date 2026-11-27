@@ -328,7 +328,17 @@ def validate_operations(
             skipped.append(f"{label}：{problem}")
             continue
         exists = file in files_by_scope.get(scope, set())
+        existing_type = _file_type(file_types_by_scope, scope, file)
         mem_type = str(entry.get("type", "") or "").strip().lower()
+        if (
+            scope != memstore.SCOPE_NOTEBOOK
+            and op != OP_DELETE
+            and existing_type == journal.JOURNAL_TYPE
+        ):
+            # 旧版管理页或导入可能留下 type=journal、文件名不带日期的
+            # 悄悄话文件；继续追加等于在悄悄话里写日记（PLAN 3.13.5）。
+            skipped.append(f"{label}：{JOURNAL_SCOPE_RECEIPT}")
+            continue
         if scope != memstore.SCOPE_NOTEBOOK and mem_type == journal.JOURNAL_TYPE:
             # type=journal 也只允许小本本；留言板本来忽略 type，这里也要
             # 按日记规则拒绝，不能把悄悄话/留言板的"日记"静默写成笔记
@@ -346,7 +356,7 @@ def validate_operations(
             scope,
             file,
             mem_type,
-            _file_type(file_types_by_scope, scope, file),
+            existing_type,
             admin,
         )
         if problem:

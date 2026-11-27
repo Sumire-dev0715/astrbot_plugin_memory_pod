@@ -15,12 +15,13 @@ def files(notebook=None, whisper=None, board=None):
     }
 
 
-def validate(raw, *, sender="123", admin=False, **kwargs):
+def validate(raw, *, sender="123", admin=False, types=None, **kwargs):
     return pkg_writer.validate_operations(
         raw,
         files_by_scope=files(**kwargs),
         sender=sender,
         admin=admin,
+        file_types_by_scope=types,
     )
 
 
@@ -361,3 +362,16 @@ def test_apply_result_redacts_paths_in_store_failure_messages():
     assert not result.ok
     assert "/tmp/data" not in result.skipped[0]
     assert "<路径>" in result.skipped[0]
+
+
+def test_whisper_existing_undated_journal_cannot_be_extended():
+    """已有 type=journal 的无日期文件在悄悄话里也不能继续写（PLAN 3.13.5）。"""
+    ops, skipped = validate(
+        [{"op": "edit", "scope": "whisper", "file": "diary.md",
+          "mode": "append", "new": "续写"}],
+        sender="123",
+        admin=False,
+        whisper=["diary.md"],
+        types={"whisper": {"diary.md": "journal"}},
+    )
+    assert not ops and "日记只写在小本本" in skipped[0]

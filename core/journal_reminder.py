@@ -74,25 +74,22 @@ class JournalReminderState:
                     pass
                 raise
 
-    # ------------------------------------------------------------ 查询与标记
+    # ------------------------------------------------------------ 占用
 
-    def reminded(self, platform: str, day: date) -> bool:
-        """这个机器人这一天是否已经提醒过。"""
+    def claim(self, platform: str, day: date) -> bool:
+        """原子地占用这个机器人这一天的提醒名额；已经占用过返回 False。
+
+        检查与落盘在同一把锁里完成：两个私聊同时处理请求时，只有一个
+        请求会拿到 True，另一个不会再收到同一天的日记提醒。
+        """
         platform = str(platform or "").strip()
         if not platform:
             return False
-        with self._lock:
-            return self._load().get(platform) == day.isoformat()
-
-    def mark(self, platform: str, day: date) -> None:
-        """记下这个机器人这一天已经提醒过；同一天重复标记不重复写盘。"""
-        platform = str(platform or "").strip()
-        if not platform:
-            raise ValueError("平台 ID 不能为空")
+        value = day.isoformat()
         with self._lock:
             data = self._load()
-            value = day.isoformat()
             if data.get(platform) == value:
-                return
+                return False
             data[platform] = value
             self._save(data)
+            return True

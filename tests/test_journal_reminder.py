@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import types
@@ -229,3 +230,53 @@ def test_opening_block_today_and_yesterday_follow_day_boundary(tmp_path, monkeyp
     block = run(plugin._index_block(main.RuntimeSession(), a)) or ""
     assert "今天：小本本/journal-2026-11-28.md" in block
     assert "昨天：小本本/journal-2026-11-27.md" in block
+
+
+def test_concurrent_private_chats_remind_only_once(tmp_path, monkeypatch):
+    """两个私聊同一晚并发处理：同一机器人同一天只收到一次日记提醒。"""
+    clock = Clock()
+    monkeypatch.setattr(time, "time", lambda: clock.now)
+    plugin = make_plugin(
+        tmp_path, journal_day_start_hour=5, journal_reminder_hour=22
+    )
+    clock.at(2026, 11, 27, 22, 0)
+    a = private_event()
+    b = private_event("10002", PRIVATE_B)
+    req_a = make_request()
+    req_b = make_request()
+
+    async def both():
+        await asyncio.gather(
+            plugin._process_request(a, req_a),
+            plugin._process_request(b, req_b),
+        )
+
+    run(both())
+    texts = [
+        part["text"]
+        for req in (req_a, req_b)
+        for part in req.extra_user_content_parts
+        if part.get("text", "").startswith(pkg_reminder.REMINDER_BLOCK_OPEN)
+    ]
+    assert sum("日记提醒" in text for text in texts) == 1
+    payload = json.loads((tmp_path / "state" / "journal_reminder.json").read_text("utf-8"))
+    assert payload["bots"]["Bot-A"] == "2026-11-27"
+
+
+def test_undated_journal_in_notebook_counts_as_written(tmp_path, monkeypatch):
+    """type=journal 但不带日期的日记也算写过（管理页可以这样建）。"""
+    clock = Clock()
+    monkeypatch.setattr(time, "time", lambda: clock.now)
+    plugin = make_plugin(
+        tmp_path, journal_day_start_hour=5, journal_reminder_hour=22
+    )
+    store = plugin._store.notebook_scope("Bot-A")
+    clock.at(2026, 11, 27, 10, 0)
+    run(
+        store.write(
+            "diary.md",
+            thing("diary", body="今天的一篇", mem_type="journal"),
+        )
+    )
+    clock.at(2026, 11, 27, 22, 30)
+    assert "日记提醒" not in process(plugin, private_event())

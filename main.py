@@ -1056,9 +1056,8 @@ class MemoryPodPlugin(Star):
         elif not at_risk:
             rt.reminder_sent = False
         journal_lines: tuple[str, ...] = ()
-        journal_day: date | None = None
         if self._is_private_event(event):
-            journal_lines, journal_day = await self._journal_reminder_lines(
+            journal_lines, _day = await self._journal_reminder_lines(
                 event, time.time()
             )
         if not plan.wanted and not journal_lines:
@@ -1066,8 +1065,6 @@ class MemoryPodPlugin(Star):
         block = reminder.build_block(plan, every, extra=journal_lines)
         if block:
             self._attach_temp_part(req, block, REMINDER_MARKER)
-            if journal_lines and journal_day is not None:
-                self._mark_journal_reminder(event, journal_day)
         if at_risk:
             rt.reminder_sent = True
 
@@ -1090,9 +1087,16 @@ class MemoryPodPlugin(Star):
         platform = self._notebook_platform(event)
         if not platform:
             return (), None
-        if self._journal_reminder_state().reminded(platform, day):
-            return (), None
         if await self._journal_written(platform, day):
+            return (), None
+        # 占用与检查在同一把锁里完成：两个私聊同时处理时只有一个收到
+        # 同一天的提醒（PLAN 3.13.5「每个机器人每天一次」）。
+        try:
+            claimed = self._journal_reminder_state().claim(platform, day)
+        except OSError as exc:
+            logger.warning(LOG_PREFIX + f"记录日记提醒失败：{exc}")
+            return (), None
+        if not claimed:
             return (), None
         return journal.reminder_lines(), day
 
@@ -1102,25 +1106,29 @@ class MemoryPodPlugin(Star):
         return self._event_actor(event) or self._platform_of(umo)
 
     async def _journal_written(self, platform: str, day: date) -> bool:
-        """这一天的日记文件是否已经写在小本本里。"""
+        """这一天的日记文件是否已经写在小本本里。
+
+        按文件名日期认；type=journal 但不带日期的文件（管理页或旧数据）
+        按它的 updated 落在哪个日记日来认，不能让这种日记写了还提醒。
+        """
         store = self._store.notebook_scope(platform)
         headers = await asyncio.to_thread(store.headers)
         key = day.isoformat()
-        return any(
-            journal.is_journal(header.file, header.type)
-            and journal.journal_date(header.file) == key
-            for header in headers
-        )
-
-    def _mark_journal_reminder(self, event: AstrMessageEvent, day: date) -> None:
-        """记下今天已经提醒过；写盘失败不影响本轮对话，最多下次再提醒。"""
-        platform = self._notebook_platform(event)
-        if not platform:
-            return
-        try:
-            self._journal_reminder_state().mark(platform, day)
-        except OSError as exc:
-            logger.warning(LOG_PREFIX + f"记录日记提醒失败：{exc}")
+        tz = self.expiry_timezone()
+        start_hour = self.journal_day_start_hour()
+        for header in headers:
+            if not journal.is_journal(header.file, header.type):
+                continue
+            file_date = journal.journal_date(header.file)
+            if file_date == key:
+                return True
+            if (
+                not file_date
+                and header.updated > 0
+                and journal.journal_day(header.updated, start_hour, tz) == day
+            ):
+                return True
+        return False
 
     @staticmethod
     def _attach_temp_part(req: ProviderRequest, block: str, marker: str) -> None:
@@ -2492,12 +2500,43 @@ class MemoryPodPlugin(Star):
         if raw.lower() == writer.JOURNAL_TARGET:
             return writer.JOURNAL_SCOPE_RECEIPT
         name = writer.normalize_file(raw) if raw else ""
+        # file=journal.md 这类写法也是日记占位名，不能当成普通笔记写进
+        # 悄悄话；已有的 type=journal 不带头文件名由写入层的类型检查拦。
+        if name.lower() == (
+            f"{writer.JOURNAL_TARGET}{memstore.MEMORY_FILE_SUFFIX}"
+        ):
+            return writer.JOURNAL_SCOPE_RECEIPT
         if (
             (mem_type or "").strip().lower() == journal.JOURNAL_TYPE
             or journal.is_journal_name(name)
         ):
             return writer.JOURNAL_SCOPE_RECEIPT
         return ""
+
+    async def _record_denied_journal(
+        self, event: AstrMessageEvent, scope: str, file: str
+    ) -> None:
+        """悄悄话里写日记被日记规则拒绝时也留一条审计（PLAN 3.13.3）。
+
+        日记规则的拒绝发生在授权检查之前；授权为「只读/无」时原来的
+        拒绝审计不能丢，否则悄悄话写入被拒就没有记录了。
+        """
+        if scope != memstore.SCOPE_WHISPER:
+            return
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        sender_id, _ = self._sender_identity(event)
+        store = self._whisper_scope(umo)
+        try:
+            await asyncio.to_thread(
+                store.record_denied_write,
+                file or writer.JOURNAL_TARGET,
+                reason=writer.JOURNAL_SCOPE_RECEIPT,
+                actor=self._event_actor(event),
+                source=sender_id,
+                audit=await self._audit_context(event),
+            )
+        except Exception:  # noqa: BLE001 - 审计失败不能改变拒绝本身
+            logger.warning(LOG_PREFIX + "日记拒绝写入的审计失败", exc_info=True)
 
     async def _whisper_write_refusal(
         self, event: AstrMessageEvent, scope: str, file: str
@@ -2607,10 +2646,15 @@ class MemoryPodPlugin(Star):
             self.invalidate_scope(scope)
             return
         if any(journal.is_journal_name(name) for name in (files or [])):
-            # 日记只写在小本本；文件名出现在开头块"今天/昨天"段里，
-            # 写完整重建快照，已有会话的那一行才不会一直是旧的。
+            # 日记文件名出现在开头块或本会话索引里，写完/删完要马上重建
+            # 快照；小本本影响所有会话，悄悄话只影响本会话（PLAN 3.13.5）。
             if scope == memstore.SCOPE_NOTEBOOK:
                 self.invalidate_scope(scope)
+                return
+            if scope == memstore.SCOPE_WHISPER:
+                umo = str(getattr(event, "unified_msg_origin", "") or "")
+                if umo:
+                    self._invalidate_index_cache(umo)
                 return
         if refresh_all:
             if scope == memstore.SCOPE_NOTEBOOK:
@@ -2773,13 +2817,14 @@ class MemoryPodPlugin(Star):
         raw_file = (file or "").strip()
         refused_journal = self._journal_scope_refusal(scope, raw_file, type)
         if refused_journal:
+            await self._record_denied_journal(event, scope, raw_file)
             return refused_journal
         denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
             return denied
         if raw_file.lower() == writer.JOURNAL_TARGET:
             return (
-                "写日记请用 memory_edit（scope=notebook 或 whisper，"
+                "写日记请用 memory_edit（scope=notebook，"
                 "file=journal，mode=append），具体写到哪一篇由插件决定。"
             )
         provided_type = (type or "").strip()
@@ -2902,6 +2947,7 @@ class MemoryPodPlugin(Star):
         raw_file = (file or "").strip()
         refused_journal = self._journal_scope_refusal(scope, raw_file)
         if refused_journal:
+            await self._record_denied_journal(event, scope, raw_file)
             return refused_journal
         denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
@@ -3036,12 +3082,13 @@ class MemoryPodPlugin(Star):
         # 删除没有最新全文可附：钉在开头块里的档案要作废，不能继续注入；
         # 删掉一条 agreement 同样要让所有会话马上不再看到它
         existing = self._existing_name(files, actual)
+        old_type = file_types.get(existing, "").lower()
         self._refresh_after_tool_write(
             event,
             scope,
             [actual],
-            refresh_all=file_types.get(existing, "").lower()
-            == memstore.AGREEMENT_TYPE,
+            refresh_all=old_type
+            in (memstore.AGREEMENT_TYPE, journal.JOURNAL_TYPE),
         )
         lines = [
             f"已删除 {scope}/{actual}，已移入回收站，可恢复；"

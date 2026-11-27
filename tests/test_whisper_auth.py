@@ -128,6 +128,8 @@ def test_journal_writes_refused_in_whisper_whatever_the_grant(tmp_path, state):
     assert "日记只写在小本本" in receipt
     assert not [name for name in store.list_files() if name == "diary.md"]
     assert not [name for name in store.list_files() if name.startswith("journal-")]
+    # 日记拒绝也留审计（3.13.3 的悄悄话写入被拒要留档）
+    assert len(denied_rows(store)) == 3
 
 
 def test_journal_append_in_whisper_refused_even_when_open(tmp_path):
@@ -184,7 +186,9 @@ def test_group_whisper_writes_are_not_restricted(tmp_path):
     assert "已删除 whisper/secret.md" in run(
         plugin.memory_delete(event, "whisper", "secret.md", "清理")
     )
-    assert not denied_rows(store)
+    # 只有日记那次留下拒绝审计
+    rows = denied_rows(store)
+    assert len(rows) == 1 and rows[0]["file"] == "journal"
 
 
 def test_group_opening_block_has_no_whisper_status(tmp_path):
@@ -426,3 +430,77 @@ def test_other_message_type_cannot_bypass_whisper_grant(tmp_path):
     assert "「无」" in receipt
     assert run(store.read("other.md")) is None
     assert denied_rows(store)
+
+
+def test_journal_md_and_undated_journal_are_refused_in_whisper(tmp_path):
+    """file=journal.md 与已有的无日期 type=journal 也不能在悄悄话里写。"""
+    plugin = make_plugin(tmp_path)
+    event = private_event()
+    grant(plugin, STATE_ON)
+    store = whisper(plugin, event)
+
+    receipt = run(
+        plugin.memory_write(
+            event, "whisper", "journal.md", "note", "摘要", "正文"
+        )
+    )
+    assert "日记只写在小本本" in receipt
+    receipt = run(
+        plugin.memory_edit(
+            event, "whisper", "journal.md", "append", "", "追加"
+        )
+    )
+    assert "日记只写在小本本" in receipt
+    assert not store.exists("journal.md")
+
+    # 旧版管理页/导入可能留下 type=journal 但文件名不带日期的文件
+    run(
+        store.write(
+            "diary.md",
+            thing("diary", description="旧日记", body="旧正文", mem_type="journal"),
+        )
+    )
+    receipt = run(
+        plugin.memory_edit(event, "whisper", "diary", "append", "", "续写")
+    )
+    assert "日记只写在小本本" in receipt
+    assert "续写" not in run(store.read("diary.md"))
+
+
+def test_deleting_whisper_journal_refreshes_opening_snapshot(tmp_path):
+    """删掉旧悄悄话日记后，同一会话的开头块快照要重建，不能留着已删的行。"""
+    plugin = make_plugin(tmp_path)
+    event = group_event()
+    grant(plugin, STATE_ON)
+    store = whisper(plugin, event)
+    run(
+        store.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", body="群里的旧日记", mem_type="journal"),
+        )
+    )
+    rt = run(plugin._runtime(event.unified_msg_origin))
+    opening = run(plugin._index_block(rt, event)) or ""
+    assert "journal-2026-11-27.md" in opening
+    receipt = run(
+        plugin.memory_delete(
+            event, "whisper", "journal-2026-11-27.md", "清理旧日记"
+        )
+    )
+    assert "已删除" in receipt
+    after = run(plugin._index_block(rt, event)) or ""
+    assert "journal-2026-11-27.md" not in after
+
+    # 无日期的 type=journal 删除同样要刷新快照
+    run(
+        store.write(
+            "diary.md",
+            thing("diary", body="群里的无日期旧日记", mem_type="journal"),
+        )
+    )
+    rt.clear_index()
+    assert "diary.md" in (run(plugin._index_block(rt, event)) or "")
+    assert "已删除" in run(
+        plugin.memory_delete(event, "whisper", "diary.md", "清理旧日记")
+    )
+    assert "diary.md" not in (run(plugin._index_block(rt, event)) or "")

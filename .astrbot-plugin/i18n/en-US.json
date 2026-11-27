@@ -30,7 +30,7 @@
       },
       "journal_reminder_hour": {
         "description": "Journal reminder hour",
-        "hint": "Default 22: on the first private message at or after this hour within the journal day, if today's journal has not been written yet, the model is reminded once. Each day is reminded at most once, restarts do not repeat it, and group chats are never reminded. Set 0 to remind right at the day start."
+        "hint": "Default 22: on the first private message at or after this hour within the journal day, if today's journal has not been written yet, the model is reminded once. Each day is reminded at most once, restarts do not repeat it, and group chats are never reminded. Set 0 to remind at midnight within the journal day (with a 5 a.m. day start that is 0:00 the next calendar day)."
       },
       "history_keep_days": {
         "description": "History retention (days)",

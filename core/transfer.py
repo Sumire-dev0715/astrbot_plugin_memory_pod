@@ -430,22 +430,41 @@ class MemoryTransfer:
             index = ""
         if not entries:
             raise TransferError("来源没有可迁移的记忆")
+        journals = [
+            entry
+            for entry in entries
+            if journal.is_journal(
+                entry.name, memstore.parse_memory(entry.content).type
+            )
+        ]
         if dst.scope != SCOPE_NOTEBOOK:
             # 日记只写在小本本（PLAN 3.13.5）：管理页把日记移到悄悄话
             # （或留言板）一律拒绝，预演也拒绝，不能等落盘才发现。
-            journals = [
-                entry.name
-                for entry in entries
-                if journal.is_journal(
-                    entry.name, memstore.parse_memory(entry.content).type
-                )
-            ]
             if journals:
                 raise TransferError(
                     "日记只写在小本本，不能移到"
                     + ("留言板" if dst.scope == SCOPE_BOARD else "悄悄话")
                     + "："
-                    + "、".join(sorted(journals))
+                    + "、".join(sorted(entry.name for entry in journals))
+                )
+        elif src.scope != SCOPE_NOTEBOOK:
+            # 旧悄悄话日记搬回小本本：一天只能一篇，不能保留两份
+            # （否则会生成 journal-<日期>-2.md，以后 file=journal 写不到）；
+            # 正文超过 3000 字的也先拒绝，免得搬过来以后再也追加不进去。
+            if keep_both and journals:
+                raise TransferError(
+                    "日记一天一篇，不能保留两份；请选择覆盖，或先合并后再移动"
+                )
+            too_long = [
+                entry.name
+                for entry in journals
+                if len(memstore.parse_memory(entry.content).body)
+                > journal.HARD_LIMIT
+            ]
+            if too_long:
+                raise TransferError(
+                    "日记正文超过 3000 字，移到小本本前请先在原处精简："
+                    + "、".join(sorted(too_long))
                 )
         renames: list[dict[str, str]] = []
         if keep_both:

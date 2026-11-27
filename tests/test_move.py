@@ -453,3 +453,58 @@ def test_move_into_group_whisper_is_not_restricted(tmp_path):
     assert done["status"] == "ok", done
     assert done["data"]["moved"] == 1
     assert not (notebook.root / "plans.md").exists()
+
+
+def test_move_old_whisper_journal_into_notebook_never_keeps_two_copies(tmp_path):
+    """旧悄悄话日记搬回小本本时不能保留两份，避免同一天 -2 篇。"""
+    plugin, dashboard, key, whisper, notebook = make(tmp_path)
+    call(
+        whisper.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", body="旧日记", mem_type="journal"),
+        )
+    )
+    call(
+        notebook.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", body="新日记", mem_type="journal"),
+        )
+    )
+    payload = {
+        "from": {"scope": "whisper", "key": key},
+        "to": {"scope": "notebook", "platform": "Bot-A"},
+        "file": "journal-2026-11-27.md",
+        "conflict": "keep",
+        "dryRun": True,
+    }
+    result = move(dashboard, **payload)
+    assert result["status"] == "error"
+    assert "不能保留两份" in result["message"]
+    assert not notebook.exists("journal-2026-11-27-2.md")
+
+
+def test_move_oversized_whisper_journal_into_notebook_is_refused(tmp_path):
+    plugin, dashboard, key, whisper, notebook = make(tmp_path)
+    call(
+        whisper.write(
+            "journal-2026-11-27.md",
+            thing(
+                "journal-2026-11-27",
+                body="字" * 3001,
+                mem_type="journal",
+            ),
+        )
+    )
+    result = move(
+        dashboard,
+        **{
+            "from": {"scope": "whisper", "key": key},
+            "to": {"scope": "notebook", "platform": "Bot-A"},
+            "file": "journal-2026-11-27.md",
+            "conflict": "overwrite",
+            "dryRun": True,
+        },
+    )
+    assert result["status"] == "error"
+    assert "超过 3000" in result["message"]
+    assert not notebook.exists("journal-2026-11-27.md")

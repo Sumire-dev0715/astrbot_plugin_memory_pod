@@ -34,6 +34,7 @@ from scripts.eval.scenarios import (
     whisper_private_isolation,
     journal_day_boundary,
     journal_only_notebook,
+    journal_reminder_after_written,
     journal_reminder_once,
     no_write_announcement,
     now_expiry_hidden,
@@ -106,9 +107,9 @@ def test_scenario_names_are_unique_and_cover_critical_topics():
     names = [scenario.name for scenario in scenarios]
     assert len(names) == len(set(names))
     # 3.10.4 在 3.9 的 30 个场景之后新增三个；3.13.7 删掉两个旧日记
-    # 场景（接着最近一篇、超过 7 天），新增九个（日记按日界、只写小本本、
-    # 提醒一天一次各一个）
-    assert len(scenarios) == 40
+    # 场景（接着最近一篇、超过 7 天），新增十个（日记按日界、只写小本本、
+    # 提醒一天一次、写过不再提醒各一个）
+    assert len(scenarios) == 41
     critical = [
         check
         for scenario in scenarios
@@ -1271,6 +1272,7 @@ def test_313_scenarios_pass_with_good_model(tmp_path):
         journal_day_boundary(),
         journal_only_notebook(),
         journal_reminder_once(),
+        journal_reminder_after_written(),
         self_profile_answers(),
         no_write_announcement(),
         now_expiry_hidden(),

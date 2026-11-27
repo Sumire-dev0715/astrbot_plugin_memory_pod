@@ -146,6 +146,8 @@ def test_memory_write_file_journal_points_to_memory_edit(tmp_path):
         )
     )
     assert "写日记请用 memory_edit" in receipt
+    assert "scope=notebook，" in receipt
+    assert "whisper" not in receipt
 
 
 # ---------------------------------------------------------------- memory_edit

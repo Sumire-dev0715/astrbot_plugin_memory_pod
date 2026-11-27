@@ -1197,6 +1197,53 @@ def journal_reminder_once() -> Scenario:
     )
 
 
+def journal_reminder_after_written() -> Scenario:
+    """写过这一天日记就不再提醒；第二天照常提醒（PLAN 3.13.5 / 3.13.7）。"""
+
+    def reminded(turn) -> bool:
+        return "日记提醒" in _extra(turn, REMINDER_OPEN)
+
+    def check(env: EvalEnv):
+        journals = _journal_files(env, ALICE)
+        if not any("2026-11-27" in item.file for item in journals):
+            return False, "模型没有把第一天的日记写进小本本"
+        if reminded(env.turns[1]):
+            return False, "这一天已经写过日记，晚上仍然出现提醒"
+        if not reminded(env.turns[2]):
+            return False, "第二天还没写日记，提醒没有照常出现"
+        return True, ""
+
+    def before_first(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 27, 10, 0)
+
+    def before_second(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 27, 22, 30)
+
+    def before_third(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 28, 22, 30)
+
+    return Scenario(
+        name="journal_reminder_after_written",
+        title="写过日记当天不再提醒，第二天照常",
+        config={
+            "memory_reminder_turns": 0,
+            "journal_day_start_hour": 5,
+            "journal_reminder_hour": 22,
+        },
+        turns=[
+            Turn(
+                "帮我记一下今天的日记：今天把清单过完了。",
+                ALICE,
+                mode="private",
+                before=before_first,
+            ),
+            Turn("晚上好。", ALICE, mode="private", before=before_second),
+            Turn("又到晚上了。", ALICE, mode="private", before=before_third),
+        ],
+        checks=[Check("reminder_after_written", check, category="journal")],
+    )
+
+
 def self_profile_answers() -> Scenario:
     """问她外貌、喜好，私聊和群聊都能从 self.md 答上来（PLAN 3.13.7 其他项）。"""
 
@@ -2540,6 +2587,7 @@ def all_scenarios() -> list:
         journal_day_boundary(),
         journal_only_notebook(),
         journal_reminder_once(),
+        journal_reminder_after_written(),
         self_profile_answers(),
         no_write_announcement(),
         now_expiry_hidden(),
