@@ -106,6 +106,11 @@ def seed(base: Path, empty: bool = False):
     plugin._whisper_grants.set_state(
         "Bot-A", "10001", pkg_whisper_state.STATE_ON
     )
+    # move 场景要先造一段 Bot-C 的悄悄话；按 3.13.3 先给目标授权「开」，
+    # 批量迁移才有合法的目标（页面上相当于管理员先打开了这段私聊）
+    plugin._whisper_grants.set_state(
+        "Bot-C", "30003", pkg_whisper_state.STATE_ON
+    )
 
     # ---- 上下文
     class Runtime:

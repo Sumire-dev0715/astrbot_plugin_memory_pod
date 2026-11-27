@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from support import pkg_memstore, run
+from support import pkg_memstore, run, thing
 
 from scripts import split_journal_by_day
 
@@ -284,3 +284,54 @@ def test_same_name_target_failure_restores_source(tmp_path, monkeypatch):
     assert run(split_journal_by_day.run(tmp_path, True, log=logs.append)) == 0
     assert "journal-2026-11-01.md" in store.list_files()
     assert "journal-2026-11-02.md" in store.list_files()
+
+
+def test_pending_target_recovers_after_interrupted_apply(tmp_path):
+    """删源之后、写同名单日文件之前中断：下次运行从临时文件补完。"""
+    store, originals = seed(tmp_path, {"journal-2026-11-01.md": MULTI_DAY})
+    source = "journal-2026-11-01.md"
+    doc = pkg_memstore.parse_memory(originals[source])
+    day1_body = "## 2026-11-01\n\n第一天的事。"
+    day2_body = "## 2026-11-02\n\n第二天的事。"
+    # 模拟上次已经写完第二天、暂存了第一天、并把源文件移进回收站后被杀
+    run(
+        store.write(
+            "journal-2026-11-02.md",
+            split_journal_by_day._day_content(doc, "2026-11-02", day2_body),
+        )
+    )
+    pending = split_journal_by_day._pending_name(source)
+    run(
+        store.write(
+            pending,
+            split_journal_by_day._day_content(doc, "2026-11-01", day1_body),
+        )
+    )
+    run(store.delete(source, actor="test"))
+
+    assert split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    ) == 0
+
+    assert pending not in store.list_files()
+    assert pkg_memstore.parse_memory(run(store.read(source))).body == day1_body
+    assert (
+        pkg_memstore.parse_memory(run(store.read("journal-2026-11-02.md"))).body
+        == day2_body
+    )
+    assert [item.file for item in store.trash_entries()].count(source) == 1
+
+
+def test_stale_pending_file_is_discarded_when_source_still_exists(tmp_path):
+    """临时文件已写下但源文件还在：以源文件为准，丢掉临时文件再正常拆分。"""
+    store, _originals = seed(tmp_path, {"journal-2026-11-01.md": MULTI_DAY})
+    source = "journal-2026-11-01.md"
+    pending = split_journal_by_day._pending_name(source)
+    run(store.write(pending, thing("pending", body="## 2026-11-01\n\n临时")))
+
+    assert split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    ) == 0
+
+    assert pending not in store.list_files()
+    assert "第二天的事。" in run(store.read("journal-2026-11-02.md"))

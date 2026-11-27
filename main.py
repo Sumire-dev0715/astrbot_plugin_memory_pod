@@ -741,13 +741,16 @@ class MemoryPodPlugin(Star):
 
         身份取事件 UMO 里的「平台 + 对方 ID」：QQ 私聊的对方 ID 就是 QQ 号。
         管理页、迁移与工具都按同一个键，避免 webchat 这类「会话 ID 不等于
-        发送者 ID」的平台上两边对不上。取不到身份时按「无」处理：宁可拒绝
-        写入，也不能在身份不明时把私密内容写进某段悄悄话。
+        发送者 ID」的平台上两边对不上。只有群聊返回空串；OtherMessage 或
+        格式认不出的会话不能当成群聊放行，按「无」处理：宁可拒绝写入，
+        也不能在身份不明时把私密内容写进某段悄悄话。
         """
         umo = str(getattr(event, "unified_msg_origin", "") or "")
         platform, kind, target = registry.parse_umo(umo)
-        if kind != registry.KIND_PRIVATE:
+        if kind == registry.KIND_GROUP:
             return ""
+        if kind != registry.KIND_PRIVATE:
+            return whisper_state.STATE_NONE
         if not platform:
             platform = self._platform_of(umo)
         state = self._whisper_grants.state(platform, target)
@@ -2167,8 +2170,14 @@ class MemoryPodPlugin(Star):
         """读取已遗忘文件时能否顺手恢复在册。
 
         留言板是管理员的内容；人物档案只有本人或管理员能动；其他记忆
-        读取即恢复。规则与写入层一致（PLAN 3.8.3 第 2、3 条）。
+        读取即恢复。规则与写入层一致（PLAN 3.8.3 第 2、3 条）。悄悄话
+        恢复会改动这段悄悄话的内容，状态不是「开」时只读遗忘副本、不恢复
+        （3.13.3：只读不能新建、修改、删除；群聊悄悄话不受限制）。
         """
+        if scope == memstore.SCOPE_WHISPER and self._whisper_grant_state(
+            event
+        ) not in ("", whisper_state.STATE_ON):
+            return False
         admin = self._is_admin_event(event)
         if scope == memstore.SCOPE_BOARD:
             return admin

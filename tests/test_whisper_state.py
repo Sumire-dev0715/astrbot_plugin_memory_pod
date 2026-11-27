@@ -54,11 +54,21 @@ def _load_plugin(monkeypatch, base):
 
 def test_state_file_lives_under_plugin_state_dir(tmp_path, monkeypatch):
     base = tmp_path / "data"
+    _seed_registry(base, PRIVATE_A)
+    _seed_whisper(base, PRIVATE_A)
     plugin = _load_plugin(monkeypatch, base)
     assert plugin._whisper_grants.path == (
         base / "state" / pkg_whisper_state.FILENAME
     )
     assert plugin._whisper_grants.migrated() is True
+
+
+def test_empty_data_dir_load_does_not_create_state_file(tmp_path, monkeypatch):
+    """没有旧悄悄话时首次加载不写 state/whisper_grants.json（PLAN 3.13.3 的迁移只做一次）。"""
+    base = tmp_path / "data"
+    plugin = _load_plugin(monkeypatch, base)
+    assert plugin._whisper_grants.path.exists() is False
+    assert plugin._whisper_grants.migrated() is False
 
 
 def test_migrate_marks_private_with_data_readonly(tmp_path, monkeypatch):
@@ -217,8 +227,8 @@ def test_migrate_skips_unrecoverable_legacy_identity(tmp_path, monkeypatch):
         lambda self, umo=None: {"platform": [{"id": "Bot-深海小鲸"}]},
     )
     plugin = _load_plugin(monkeypatch, base)
-    payload = json.loads(plugin._whisper_grants.path.read_text("utf-8"))
-    assert payload["bots"] == {}
+    # 没有可登记的对象：不写状态文件，也不写猜出来的平台
+    assert plugin._whisper_grants.path.exists() is False
     assert (
         plugin._whisper_grants.state("Bot-深海小鲸", "用户甲")
         == pkg_whisper_state.STATE_NONE

@@ -76,18 +76,19 @@ def merge_bodies(docs: list[tuple[str, str]]) -> tuple[str, int]:
     """把 [(文件名, 正文), …] 按小节合并；返回 (合并后的正文, 小节数)。
 
     同名标题合并到第一次出现的位置，正文按传入顺序拼接；没有标题的
-    文件在开头（若有序言）或按文件名补一个小节。原文只去首尾空行。
+    文件按文件名补一个小节，第一个标题之前的序言也归到这个文件自己的
+    小节里，不再提前拼到全文最前面（否则会脱离所属主题、跑到别的小节
+    之前）。原文只去首尾空行。
     """
-    preamble_parts: list[str] = []
     order: list[str] = []
     sections: dict[str, list[str]] = {}
     for name, body in docs:
         preamble, pieces = _split_sections(body)
-        if preamble.strip():
-            preamble_parts.append(preamble.strip("\n"))
         if not pieces:
             pieces = [(_file_heading(name), preamble)]
-            preamble_parts = preamble_parts[:-1] if preamble.strip() else preamble_parts
+        elif preamble.strip():
+            # 序言属于这个文件：用文件名对应的小节装起来，保持原文顺序
+            pieces.insert(0, (_file_heading(name), preamble))
         for heading, text in pieces:
             if heading not in sections:
                 order.append(heading)
@@ -95,8 +96,6 @@ def merge_bodies(docs: list[tuple[str, str]]) -> tuple[str, int]:
             if text.strip():
                 sections[heading].append(text.strip("\n"))
     parts: list[str] = []
-    if preamble_parts:
-        parts.append("\n\n".join(preamble_parts))
     for heading in order:
         body = "\n\n".join(sections[heading])
         parts.append(f"{heading}\n\n{body}".rstrip())
@@ -123,7 +122,11 @@ async def migrate_scope(
     log,
 ) -> int:
     """处理一个机器人的小本本；返回错误数（0 表示全部可迁移）。"""
-    files = store.list_files()
+    active = store.list_files()
+    forgotten = store.forgotten_files()
+    # persona 文件不是 FORGET_EXEMPT_TYPES，放久了会被移进 forgotten/；
+    # 只扫在册文件会得到「没有 persona-*，跳过」，内容就永远进不了 self.md。
+    files = sorted(set(active) | set(forgotten))
     sources = sorted(
         name
         for name in files
@@ -136,9 +139,13 @@ async def migrate_scope(
     if any(self_profile.is_self_name(name) for name in files):
         log(f"{platform}: 已经有 self.md，跳过（不覆盖现有自我设定）")
         return 1
+    active_set = set(active)
+    forgotten_set = set(forgotten)
     docs: list[tuple[str, str]] = []
     for name in sources:
         content = await store.read(name)
+        if content is None:
+            content = await store.read_forgotten(name)
         if content is None:
             log(f"{platform}: 读不出 {name}，整个机器人跳过")
             return 1
@@ -174,10 +181,17 @@ async def migrate_scope(
         return 1
     log(f"{platform}: 已写入 self.md")
     errors = 0
+    # 在册的移进回收站；之前就被遗忘的副本也从 forgotten/ 移进回收站，
+    # 免得以后恢复旧 persona 又出现一份重复内容。
     for name in sources:
-        removed = await store.delete(
-            name, actor=ACTOR, reason="合并进 self.md（PLAN 3.13.4）"
-        )
+        if name in active_set:
+            removed = await store.delete(
+                name, actor=ACTOR, reason="合并进 self.md（PLAN 3.13.4）"
+            )
+        elif name in forgotten_set:
+            removed = await store.delete_forgotten(name, actor=ACTOR)
+        else:  # pragma: no cover - sources 只来自这两个集合
+            continue
         if removed.ok:
             log(f"{platform}: 已把 {name} 移进回收站")
         else:

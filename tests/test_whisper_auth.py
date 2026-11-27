@@ -344,8 +344,12 @@ def test_denied_audit_does_not_contain_content(tmp_path):
     assert "悄悄话" in rows[-1]["reason"]
 
 
-def test_readonly_can_still_restore_a_forgotten_whisper_memory(tmp_path):
-    """只读时读一条已遗忘的悄悄话仍会恢复在册：这是读路径，正文不变。"""
+@pytest.mark.parametrize("state", [STATE_READONLY, STATE_NONE])
+def test_forgotten_whisper_is_read_but_not_restored_without_open(tmp_path, state):
+    """状态不是「开」时读已遗忘的悄悄话只给内容，不恢复在册（3.13.3）。
+
+    恢复会改动这段悄悄话的内容，属于写操作；只读与「无」都不允许。
+    """
     import os
     import time
 
@@ -359,10 +363,56 @@ def test_readonly_can_still_restore_a_forgotten_whisper_memory(tmp_path):
     os.utime(path, (old, old))
     run(store.forget_stale(86400.0))
     assert store.has_forgotten("health.md")
-    grant(plugin, STATE_READONLY)
+    grant(plugin, state)
+
+    receipt = run(plugin.memory_read(event, "whisper", "health.md"))
+    assert "以前写下的健康情况" in receipt
+    assert "已遗忘状态" in receipt
+    assert "刚刚已恢复在册" not in receipt
+    assert not store.exists("health.md")
+    assert not denied_rows(store)
+
+
+def test_open_state_still_restores_a_forgotten_whisper_memory(tmp_path):
+    """状态为「开」时，读取已遗忘的悄悄话仍然顺手恢复在册。"""
+    import os
+    import time
+
+    plugin = make_plugin(tmp_path, enable_forgetting=True, forget_after_days=1)
+    event = private_event()
+    store = whisper(plugin, event)
+    store.root.mkdir(parents=True, exist_ok=True)
+    path = store.root / "health.md"
+    path.write_text(thing("health", body="以前写下的健康情况"), "utf-8")
+    old = time.time() - 10 * 86400
+    os.utime(path, (old, old))
+    run(store.forget_stale(86400.0))
+    grant(plugin, STATE_ON)
 
     receipt = run(plugin.memory_read(event, "whisper", "health.md"))
     assert "以前写下的健康情况" in receipt
     assert "恢复在册" in receipt
     assert store.exists("health.md")
-    assert not denied_rows(store)
+
+
+def test_other_message_type_cannot_bypass_whisper_grant(tmp_path):
+    """OtherMessage 不是群聊，不能按「群聊不受限制」放行写悄悄话。"""
+    plugin = make_plugin(tmp_path, whisper_default=STATE_NONE)
+    event = FakeEvent(
+        "Bot-A",
+        "10001",
+        umo="Bot-A:OtherMessage:10001",
+    )
+    store = plugin._store.whisper_scope(
+        pkg_memstore.safe_key(event.unified_msg_origin)
+    )
+
+    receipt = run(
+        plugin.memory_write(
+            event, "whisper", "other.md", "note", "摘要", "不应写进悄悄话"
+        )
+    )
+
+    assert "「无」" in receipt
+    assert run(store.read("other.md")) is None
+    assert denied_rows(store)

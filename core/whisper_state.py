@@ -182,6 +182,10 @@ class WhisperGrants:
         悄悄话目录算出来。文件里已经标了迁移完成就不再改动任何状态——
         用户后来在管理页打开的对象也不会被重复加载改回只读。返回新登记的
         数量；重复调用返回 0。
+
+        没有任何对象要登记时不写盘：空数据目录首次加载不应该凭空创建
+        state/whisper_grants.json；下次加载会再检查一遍，真出现了旧悄悄话
+        再建文件并记成只读。已经明确登记过的对象不会因为跳过写盘而丢状态。
         """
         with self._lock:
             data = self._load()
@@ -197,6 +201,8 @@ class WhisperGrants:
                 if target not in entries:
                     entries[target] = STATE_READONLY
                     added += 1
+            if added == 0:
+                return 0
             data[_MIGRATED] = True
             self._save(data)
             return added

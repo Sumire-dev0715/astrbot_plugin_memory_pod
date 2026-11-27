@@ -1759,6 +1759,27 @@ class MemoryDashboard:
         reports = await self.transfer.import_bundle(scopes, policy)
         for item in scopes:
             self._changed_ref(item.ref)
+        # 导入是管理员把备份原样放回；不拦只读/无的悄悄话（否则数据丢了就
+        # 恢复不回来），但「无」的定义是没有悄悄话层，刚写进内容后不能继续
+        # 留在「无」，按已有悄悄话的老规矩记为只读。
+        for item, report in zip(scopes, reports):
+            if item.ref.scope != SCOPE_WHISPER:
+                continue
+            counts = report.get("counts") or {}
+            if not (counts.get("added") or counts.get("replaced")):
+                continue
+            platform, kind, target = self._whisper_identity(item.ref.key)
+            if kind != registry.KIND_PRIVATE or not platform or not target:
+                continue
+            grants = self.plugin._whisper_grants
+            if grants.state(platform, target) == whisper_state.STATE_NONE:
+                await asyncio.to_thread(
+                    grants.set_state,
+                    platform,
+                    target,
+                    whisper_state.STATE_READONLY,
+                )
+                self.plugin.invalidate_scope(SCOPE_WHISPER, item.ref.key)
         written = sum(
             r["counts"]["added"] + r["counts"]["replaced"] for r in reports
         )
@@ -1790,6 +1811,10 @@ class MemoryDashboard:
         )
         dry_run = bool(body.get("dryRun"))
         mode = _text(body.get("mode") or transfer.MODE_COPY).strip().lower()
+        if dst.scope == SCOPE_WHISPER:
+            # 「移动到悄悄话」只能移到状态为「开」的对象（PLAN 3.13.3）；
+            # 复制与移动、预览与执行都按同一口径拦，别让批量迁移绕过单文件移动的检查
+            self._require_open_whisper(dst.key)
         report = await self.transfer.transfer(
             src,
             dst,
@@ -1826,16 +1851,16 @@ class MemoryDashboard:
     def _require_open_whisper(self, key: str) -> None:
         """搬到悄悄话的目标必须是状态为「开」的私聊（PLAN 3.13.3）。
 
-        群聊的悄悄话没有授权状态，行为与以前一样放行。
+        群聊的悄悄话没有授权状态，行为与以前一样放行；还原不出私聊/群聊
+        身份的目录（OtherMessage、旧目录格式不对）不能当成群聊放行，一律
+        拒绝——否则构造一个任意 key 就能绕过授权写进悄悄话。
         """
         platform, kind, target = self._whisper_identity(key)
-        if kind != registry.KIND_PRIVATE:
+        if kind == registry.KIND_GROUP:
             return
-        state = (
-            self.plugin._whisper_grants.state(platform, target)
-            if platform and target
-            else whisper_state.STATE_NONE
-        )
+        if kind != registry.KIND_PRIVATE or not platform or not target:
+            raise ApiError("看不出这个会话是不是私聊，不能把记忆移入悄悄话")
+        state = self.plugin._whisper_grants.state(platform, target)
         if state != whisper_state.STATE_ON:
             raise ApiError(
                 "目标私聊的悄悄话不是「开」状态，不能移入；"

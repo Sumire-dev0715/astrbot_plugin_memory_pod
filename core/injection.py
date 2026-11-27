@@ -288,13 +288,15 @@ def self_profile_text(content: str | None, limit: int = FILE_CHARS) -> str:
     """self.md 在开头块里的正文：去掉 frontmatter，超过单条上限时头尾瘦身。
 
     上限按 3000 字由写入层强制；这里只是渲染，旧文件超长时仍然头尾保留，
-    不会把开头块撑爆。文件不存在或正文为空返回空串。
+    不会把开头块撑爆。文件不存在或正文为空返回空串。正文可以由模型自己
+    改写，注入前要和别的记忆正文一样把伪造的插件块标签改成全角，免得
+    ``</memory_pod_index>`` 提前闭合数据块、把后面的文字放到块外。
     """
     if not content:
         return ""
     doc = memstore.parse_memory(content)
     body, _truncated, _omitted = trim_body(doc.body, limit)
-    return body
+    return prompts.neutralize_plugin_tags(body)
 
 
 def journal_files_text(today: list[str], yesterday: list[str]) -> str:

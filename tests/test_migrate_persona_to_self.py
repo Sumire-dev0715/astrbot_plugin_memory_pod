@@ -177,3 +177,48 @@ def test_discovered_non_ascii_platform_opens_existing_directory(tmp_path):
     code = migrate_persona_to_self.main(["--data-dir", str(tmp_path), "--apply"])
     assert code == 0
     assert "self.md" in notebook_files(tmp_path, platform)
+
+
+def test_preamble_stays_under_its_own_section(tmp_path):
+    """第一个标题前的正文放进该文件自己的小节，不再提前到全文最前面。"""
+    seed(
+        tmp_path,
+        files={
+            "persona-appearance.md": "## 外貌\n\n蓝发蓝眼。",
+            "persona-likes-and-growth.md": "喜欢草莓。\n\n## 成长\n\n学会了做饭。",
+        },
+    )
+    code = migrate_persona_to_self.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    )
+    assert code == 0
+    body = pkg_memstore.parse_memory(read(tmp_path)).body
+    assert body.index("## 外貌") < body.index("## 喜好与成长")
+    assert body.index("## 喜好与成长") < body.index("喜欢草莓。")
+    assert body.index("喜欢草莓。") < body.index("## 成长")
+    assert "学会了做饭。" in body
+
+
+def test_forgotten_persona_files_are_migrated(tmp_path):
+    """已遗忘的 persona 文件也要扫到，否则内容永远进不了 self.md。"""
+    bodies = {
+        "persona-appearance.md": "银灰色短发，绿色眼睛。",
+        "persona-private-settings.md": "围巾长度 120 厘米。",
+    }
+    store, _ = seed(tmp_path, files=bodies)
+    run(store.forget_stale(0.0))
+    assert store.list_files() == []
+    assert set(store.forgotten_files()) == set(bodies)
+
+    code = migrate_persona_to_self.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    )
+
+    assert code == 0
+    doc = pkg_memstore.parse_memory(read(tmp_path))
+    for body in bodies.values():
+        assert body in doc.body
+    assert store.list_files() == ["self.md"]
+    assert store.forgotten_files() == []
+    trash = {item.file for item in store.trash_entries()}
+    assert set(bodies) <= trash

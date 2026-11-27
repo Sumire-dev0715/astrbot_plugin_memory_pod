@@ -1955,7 +1955,21 @@
     const dst = h(
       "select",
       { class: "input" },
-      store.allScopes().map(function (item) { return h("option", { value: store.sid(item.ref) }, item.label); }),
+      // 悄悄话只能移到状态为「开」的对象（PLAN 3.13.3）；群聊悄悄话没有
+      // 授权状态，照旧列出。后端还会再拦一次，这里只是不把不能选的目标摆出来。
+      store.allScopes()
+        .filter(function (item) {
+          if (item.ref.scope !== "whisper") {
+            return true;
+          }
+          const info = store.whisperByKey(item.ref.key);
+          return !info || !info.whisperState || info.whisperState === "on";
+        })
+        .map(function (item) {
+          const info = item.ref.scope === "whisper" ? store.whisperByKey(item.ref.key) : null;
+          const state = info && info.whisperState ? " · " + store.whisperStateLabel(info.whisperState) : "";
+          return h("option", { value: store.sid(item.ref) }, item.label + state);
+        }),
       h("option", { value: "@umo" }, t("targetNewSession")),
       h("option", { value: "@platform" }, t("targetPlatformNotebook"))
     );

@@ -9,7 +9,9 @@
   上次已经拆好，可以继续（中断后重跑不会卡住）；
 - 同一天旧版写满另开留下的 ``journal-<日期>-N.md`` 会合并回
   ``journal-<日期>.md``，保证每天只有一篇基础文件；
-- 原文件在写入成功后移进回收站（``.trash/``），可以恢复。
+- 原文件在写入成功后移进回收站（``.trash/``），可以恢复。与原名相同的
+  单日目标先写进 ``split-pending-*`` 临时文件，删源后进程被杀也能在下次
+  运行时补完，不会只剩回收站里的一份。
 
 只处理小本本和悄悄话里的日记文件，不碰留言板。默认只试运行，打印每个
 作用域会拆哪些文件、拆成几天；加 ``--apply`` 才真正写入。脚本只输出
@@ -34,6 +36,10 @@ from core import journal, memstore  # noqa: E402
 ACTOR = "split-journal"
 REASON = "按日期拆分日记（PLAN 3.13.5）"
 ROLLBACK_REASON = "拆分失败回滚"
+# 同名单日目标先写成 <前缀><目标名>：删源之后、写目标之前进程被杀时，
+# 下一次运行靠这个临时文件把内容补完，不用只依赖回收站。
+PENDING_PREFIX = "split-pending-"
+PENDING_REASON = "拆分日记的临时文件"
 
 
 def _day_content(doc: memstore.MemoryDoc, date: str, body: str) -> str:
@@ -92,6 +98,45 @@ def _forget_targets(existing: dict[str, str], names: list[str]) -> None:
         existing.pop(name.lower(), None)
 
 
+def _pending_name(target: str) -> str:
+    return f"{PENDING_PREFIX}{target}"
+
+
+def _is_pending(name: str) -> bool:
+    return name.startswith(PENDING_PREFIX)
+
+
+async def _recover_pending(store: memstore.ScopeStore, label: str, log) -> int:
+    """补完上次在「删源文件」与「写同名单日文件」之间中断的拆分。
+
+    临时文件只在目标与源同名时使用。目标不在册说明源文件已经进回收站、
+    目标还没写出来：把临时文件的内容写成目标；目标在册说明已经写完
+    （或源文件还在，拆分还没开始），直接清掉临时文件。
+    """
+    errors = 0
+    for name in store.list_files():
+        if not _is_pending(name):
+            continue
+        target = name[len(PENDING_PREFIX) :]
+        content = await store.read(name)
+        if content is None:
+            errors += 1
+            log(f"{label}: 读不出临时文件 {name}，请手工检查")
+            continue
+        if not store.exists(target):
+            report = await store.write(target, content, actor=ACTOR)
+            if not report.ok:
+                errors += 1
+                log(f"{label}: 补写 {target} 失败：{report.message}")
+                continue
+            log(f"{label}: 上次中断，已用临时文件补写 {target}")
+        removed = await store.delete(name, actor=ACTOR, reason=PENDING_REASON)
+        if not removed.ok:
+            errors += 1
+            log(f"{label}: 清理临时文件 {name} 失败：{removed.message}")
+    return errors
+
+
 async def split_scope(
     store: memstore.ScopeStore,
     label: str,
@@ -100,9 +145,17 @@ async def split_scope(
     log,
 ) -> int:
     """处理一个作用域；返回错误数（0 表示全部可拆分）。"""
+    errors = 0
+    if apply:
+        errors += await _recover_pending(store, label, log)
+    else:
+        pending = [name for name in store.list_files() if _is_pending(name)]
+        if pending:
+            log(
+                f"{label}: 发现上次中断留下的临时文件，加 --apply 才会补完"
+            )
     files = store.list_files()
     existing = {name.lower(): name for name in files}
-    errors = 0
     for name in files:
         content = await store.read(name)
         if content is None:
@@ -191,21 +244,37 @@ async def split_scope(
             None,
         )
         if same_name is not None:
+            target, target_content, _body = same_name
+            pending = _pending_name(target)
+            # 先把单日内容落到临时文件：删源之后、写目标之前进程被杀，
+            # 下一次运行能从临时文件补完，不会只剩回收站里的一份。
+            staged = await store.write(pending, target_content, actor=ACTOR)
+            if not staged.ok:
+                errors += 1 + await _rollback(store, written, label, log)
+                _forget_targets(existing, written)
+                log(f"{label}: 暂存 {target} 失败：{staged.message}")
+                continue
             removed = await store.delete(name, actor=ACTOR, reason=REASON)
             if not removed.ok:
+                await store.delete(pending, actor=ACTOR, reason=ROLLBACK_REASON)
                 errors += 1 + await _rollback(store, written, label, log)
                 _forget_targets(existing, written)
                 log(f"{label}: 移走 {name} 失败：{removed.message}")
                 continue
             log(f"{label}: 已把 {name} 的旧版移进回收站")
             existing.pop(source_key, None)
-            target, target_content, _body = same_name
             report = await store.write(
                 target, target_content, actor=ACTOR, previous=content
             )
             if report.ok:
                 existing[target.lower()] = target
                 log(f"{label}: 已写入 {target}")
+                cleaned = await store.delete(
+                    pending, actor=ACTOR, reason=ROLLBACK_REASON
+                )
+                if not cleaned.ok:
+                    # 临时文件没清掉不影响归档结果，下次运行会再收尾
+                    log(f"{label}: 清理临时文件失败：{cleaned.message}")
             else:
                 errors += 1
                 log(f"{label}: 写入 {target} 失败：{report.message}")
@@ -217,6 +286,7 @@ async def split_scope(
                 else:
                     errors += 1
                     log(f"{label}: 恢复原文件 {name} 失败：{restored.message}")
+                await store.delete(pending, actor=ACTOR, reason=ROLLBACK_REASON)
                 errors += await _rollback(store, written, label, log)
                 _forget_targets(existing, written)
         else:
