@@ -156,6 +156,12 @@ def test_request_injects_guidance_opening_and_recall_as_temp_parts(tmp_path):
     event = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:GroupMessage:900")
     notebook = plugin._store.notebook_scope("Bot-A")
     run(notebook.write("weekend.md", thing("weekend", description="开黑", body="每周六晚上八点")))
+    run(
+        notebook.write(
+            "self.md",
+            thing("self", description="设定", body="群聊请求里的自我设定。"),
+        )
+    )
 
     req = types.SimpleNamespace(
         prompt="周六开黑吗",
@@ -173,6 +179,7 @@ def test_request_injects_guidance_opening_and_recall_as_temp_parts(tmp_path):
     assert "11 月 11 日新员工 teto 入职" in opening
     assert "notebook/user-123.md" not in opening  # 群聊不钉档案
     assert "weekend.md" in opening  # 小本本索引
+    assert "# 我自己" in opening and "群聊请求里的自我设定。" in opening
     assert any(part.get("_no_save") is True for part in req.extra_user_content_parts)
     assert any(text.startswith("<memory_pod_recall>") for text in texts)
 

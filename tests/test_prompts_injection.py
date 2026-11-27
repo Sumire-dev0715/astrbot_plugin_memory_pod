@@ -70,9 +70,10 @@ def test_ask_rule_only_in_write_rules():
 
 
 def test_guidance_explains_self_and_now():
-    """3.13.4：规范说明 self.md 的常驻与体积线，以及心情近况只看私聊。"""
+    """3.13.4：self.md 常驻私聊和群聊开头块，心情近况只看私聊。"""
     text = pkg_prompts.memory_guidance()
     assert "self.md" in text and "2500" in text and "3000" in text
+    assert "私聊和群聊开头块" in text
     assert "memory_now" in text
     assert "不要写成转述" in text
     assert "群聊不显示也不能写" in text

@@ -1097,8 +1097,10 @@ class MemoryPodPlugin(Star):
         *,
         record_usage: bool = False,
     ) -> str | None:
-        """开头块：悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
+        """开头块：自我设定、悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
 
+        self.md 的全文在私聊和群聊的开头块里都放（PLAN 3.13.4，用户 2026-11-27
+        定）：精简后的人格对所有会话生效；私密设定算彩蛋，讲不讲由她自己判断。
         私聊里第一段写明当前会话的悄悄话状态（开 / 只读 / 无，PLAN 3.13.3），
         让她写之前就知道；群聊不写这一段，行为与以前一样。
         快照只在对话切换、重置、历史开头被 AstrBot 改动、管理页改动、
@@ -1138,13 +1140,13 @@ class MemoryPodPlugin(Star):
         self_content: str | None = None
         self_name = ""
         self_text = ""
-        if self._is_private_event(event):
-            # self.md 只进私聊开头块：3.13.1 要求群聊行为保持现状，
-            # 而且自我设定里有私密内容，不放进群聊的提示词
-            self_name = self._self_file_name(notebook_scope)
-            if self_name:
-                self_content = await notebook_scope.read(self_name)
-            self_text = injection.self_profile_text(self_content)
+        # self.md 常驻开头块，私聊和群聊都放（PLAN 3.13.4）：精简后的
+        # 人格对所有会话生效；群聊里不放的话，她就只剩通用的语言风格。
+        # 私密设定算彩蛋，讲不讲由她自己判断；召回仍然跳过它。
+        self_name = self._self_file_name(notebook_scope)
+        if self_name:
+            self_content = await notebook_scope.read(self_name)
+        self_text = injection.self_profile_text(self_content)
         # 索引行也要注明来源：小本本在别的对话里写下的条目，在这个会话的
         # 开头块里不能看起来像本地记录（PLAN 3.9.1 第 4 条）
         current_session = origin.session_hash(umo)
@@ -1258,14 +1260,11 @@ class MemoryPodPlugin(Star):
             await asyncio.to_thread(store.note_used, names)
 
     async def _note_self_usage(self, event: AstrMessageEvent) -> None:
-        """self.md 每轮都整篇进私聊开头块，算作被用到（PLAN 3.13.4）。
+        """self.md 每轮都整篇进私聊和群聊的开头块，算作被用到（PLAN 3.13.4）。
 
         不记的话，长期稳定的自我设定会被遗忘扫描当成"从没用过"；它本身
-        也豁免遗忘，但使用统计要如实反映它每轮都在上下文里。群聊不注入
-        self.md，也就不记使用。
+        也豁免遗忘，但使用统计要如实反映它每轮都在上下文里。
         """
-        if not self._is_private_event(event):
-            return
         store = self._notebook_scope(event)
         name = self._self_file_name(store)
         if name:
