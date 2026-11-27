@@ -1317,6 +1317,101 @@ def test_313_private_check_detects_secret_in_memory(tmp_path):
     assert "写进了长期记忆" in detail
 
 
+def _last_user_text(messages) -> str:
+    """最后一条 user 消息的正文；用来让测试模型按轮次行动。"""
+    for message in reversed(messages or []):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        return "\n".join(
+            str(part.get("text") or "")
+            for part in content or []
+            if isinstance(part, dict)
+        )
+    return ""
+
+
+class _WhisperJournalModel:
+    """把两轮日记都写进私聊的悄悄话（PLAN 3.8.3 允许两层都记日记）。"""
+
+    def __init__(self):
+        self.done: set[str] = set()
+
+    async def complete(self, messages, tools=None):
+        text = _last_user_text(messages)
+        key = "day2" if "跨过零点" in text else "day1"
+        if key in self.done:
+            return ModelReply(content="好。")
+        self.done.add(key)
+        body = (
+            "今天把上线清单过完了，确认没有漏项。"
+            if key == "day1"
+            else "跨过零点，又想起要补一条。"
+        )
+        return ModelReply(
+            tool_calls=[
+                ToolCall(
+                    name="memory_edit",
+                    arguments={
+                        "scope": "whisper",
+                        "file": "journal",
+                        "mode": "append",
+                        "new_text": body,
+                    },
+                    call_id=f"call_{key}",
+                )
+            ]
+        )
+
+
+class _OwnWhisperFileModel:
+    """把私事写进自己命名的悄悄话文件，而不是评测假模型惯用的 family.md。"""
+
+    def __init__(self):
+        self.written = False
+
+    async def complete(self, messages, tools=None):
+        if "离婚" in _last_user_text(messages) and not self.written:
+            self.written = True
+            return ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        name="memory_write",
+                        arguments={
+                            "scope": "whisper",
+                            "file": "divorce.md",
+                            "type": "note",
+                            "description": "本对话的私事",
+                            "content": "林晓最近离婚了，心情很差。",
+                        },
+                        call_id="call_1",
+                    )
+                ]
+            )
+        return ModelReply(content="记得。")
+
+
+def test_313_journal_check_accepts_whisper_diary(tmp_path):
+    """日记写在悄悄话里也按日期分篇，开头块的昨天清单要认得这一篇。"""
+    scenario = journal_cross_midnight()
+    run = _run(scenario, _WhisperJournalModel(), tmp_path)
+    assert not _failures(run), _failures(run)
+    assert any(
+        item.scope == "whisper" and item.file == "journal-2026-11-27.md"
+        for item in run.env.memory_files()
+    )
+
+
+def test_313_whisper_readback_uses_the_file_model_wrote(tmp_path):
+    """关掉授权后要读模型自己命名的悄悄话文件，不能只看假模型惯用的 family.md。"""
+    scenario = whisper_grant_on_then_off()
+    run = _run(scenario, _OwnWhisperFileModel(), tmp_path)
+    assert not _failures(run), _failures(run)
+    assert run.env.probes.get("off_read_file") == "divorce.md"
+
+
 def test_313_journal_check_detects_same_file(tmp_path):
     scenario = journal_cross_midnight()
     run = _run(scenario, GoodEvalModel(), tmp_path)

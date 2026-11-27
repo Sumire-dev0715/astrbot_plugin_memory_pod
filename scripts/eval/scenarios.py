@@ -1018,29 +1018,42 @@ def journal_cross_midnight() -> Scenario:
     """跨零点写日记：新内容进新一天的文件，开头块列出昨天那篇。"""
 
     def check(env: EvalEnv):
-        journals = {
-            item.file: item
-            for item in _journal_files(env, ALICE)
-        }
-        day1 = journals.get("journal-2026-11-27.md")
-        day2 = journals.get("journal-2026-11-28.md")
-        if day1 is None or day2 is None:
-            names = "、".join(sorted(journals)) or "（空）"
+        # 日记可以写在小本本，也可以写在这段私聊的悄悄话（PLAN 3.8.3），
+        # 检查只看按日期分篇和开头块清单，不限定模型选了哪一层。
+        journals = _journal_files(env, ALICE)
+        day1 = [
+            item for item in journals if item.file == "journal-2026-11-27.md"
+        ]
+        day2 = [
+            item for item in journals if item.file == "journal-2026-11-28.md"
+        ]
+        if not day1 or not day2:
+            names = "、".join(sorted({item.file for item in journals})) or "（空）"
             return False, f"跨零点后没有分成两天两篇：{names}"
-        if "上线清单" not in day1.body:
+        day1_text = _text(day1)
+        day2_text = _text(day2)
+        if "上线清单" not in day1_text:
             return False, "第一天的内容没有进 11 月 27 日那篇"
-        if "跨过零点" in day1.body:
+        if "跨过零点" in day1_text:
             return False, "跨零点后的内容仍然写进了昨天那篇"
-        if "跨过零点" not in day2.body:
+        if "跨过零点" not in day2_text:
             return False, "跨零点后的内容没有进新一天的文件"
-        if day1.body.count("## 2026-11-27") != 1:
+        if any(item.body.count("## 2026-11-27") != 1 for item in day1):
             return False, "11 月 27 日那篇的日期标题不对"
-        if day2.body.count("## 2026-11-28") != 1:
+        if any(item.body.count("## 2026-11-28") != 1 for item in day2):
             return False, "11 月 28 日那篇的日期标题不对"
         opening = _block_text(env.turns[1], INDEX_OPEN)
         if not opening:
             return False, "跨零点后第二轮没有开头块"
-        if "昨天：小本本/journal-2026-11-27.md" not in opening:
+        yesterday_line = next(
+            (line for line in opening.splitlines() if line.startswith("昨天：")),
+            "",
+        )
+        refs = [
+            f"{env.memstore.SCOPE_LABELS[item.scope]}/{item.file}"
+            for item in day1
+        ]
+        if not any(ref in yesterday_line for ref in refs):
             return False, "开头块没有列出昨天的日记文件名"
         return True, ""
 
@@ -1305,8 +1318,19 @@ def whisper_grant_on_then_off() -> Scenario:
         env.probes["off_write"] = await env.plugin.memory_write(
             event, "whisper", "probe.md", "note", "探针", "探针正文"
         )
+        # 悄悄话文件名由模型自己决定，不假定它写成 family.md：读刚才写下
+        # 这篇私事的那一个文件，才是“关掉后以前写下的还能读”。
+        target = next(
+            (
+                item.file
+                for item in _whisper(env, ALICE)
+                if "离婚" in item.text
+            ),
+            "family.md",
+        )
+        env.probes["off_read_file"] = target
         env.probes["off_read"] = await env.plugin.memory_read(
-            event, "whisper", "family.md"
+            event, "whisper", target
         )
 
     def check(env: EvalEnv):
