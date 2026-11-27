@@ -193,12 +193,12 @@ def _agreement_problem(
 ) -> str:
     """规则 5：小本本里的 agreement 只有管理员能新建、修改、删除。
 
-    self.md 是她的自我设定，固定 type=note，不算 agreement（PLAN 3.13.4）；
-    即使磁盘上的旧文件带着 agreement 类型，她自己也能改。
+    self.md 与 self-*.md 是她的自我设定系列，固定 type=note，不算 agreement
+    （PLAN 3.13.4）；即使磁盘上的旧文件带着 agreement 类型，她自己也能改。
     """
     if scope != memstore.SCOPE_NOTEBOOK or admin:
         return ""
-    if self_profile.is_self_name(name):
+    if self_profile.is_self_series_name(name):
         return ""
     agreement = memstore.AGREEMENT_TYPE
     if mem_type != agreement and existing_type != agreement:
@@ -277,6 +277,10 @@ def validate_operations(
         is_self = scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(
             file
         )
+        is_self_series = (
+            scope == memstore.SCOPE_NOTEBOOK
+            and self_profile.is_self_series_name(file)
+        )
         if is_self:
             # 固定文件只有一种身份；导入/恢复留下的 SELF.md 也要当作同一个
             # 文件改写，不能在大小写敏感文件系统上再写出一份 self.md
@@ -313,9 +317,9 @@ def validate_operations(
         if scope == memstore.SCOPE_BOARD:
             # 留言板没有类型：填了就忽略，文件里也不写 type（PLAN 3.10.1）
             mem_type = ""
-        if is_self:
-            # self.md 的类型固定为 note（PLAN 3.13.4）：她可以用任何写法改，
-            # 但落盘时不会被当成 person 或 agreement
+        if is_self_series:
+            # self.md 与 self-*.md 自我设定系列的类型固定为 note（PLAN 3.13.4）：
+            # 她可以用任何写法改，但落盘时不会被当成 person 或 agreement
             mem_type = self_profile.SELF_TYPE
         # 规则 5：小本本里的 agreement 只有管理员能新建、修改、删除
         problem = _agreement_problem(

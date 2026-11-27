@@ -412,6 +412,60 @@ def test_self_cannot_be_deleted_or_forgotten(tmp_path):
     assert store.exists("self.md")
 
 
+def test_self_series_files_are_writable_by_non_admin_and_exempt_from_forgetting(
+    tmp_path,
+):
+    """self-*.md 视作自我设定系列：她自己能写/改、固定 type=note、不参与遗忘。"""
+    plugin = make_plugin(tmp_path, enable_forgetting=True, forget_after_days=1)
+    event = private_event()  # 非管理员
+    store = notebook(plugin)
+
+    for name in (
+        "self-profile.md",
+        "self-personality.md",
+        "self-likes.md",
+        "self-speaking-style.md",
+    ):
+        receipt = run(
+            plugin.memory_write(
+                event,
+                "notebook",
+                name,
+                "agreement",  # 即使填了 agreement，也固定按 note 落盘，不被管理员规则拦截
+                f"{name} 的描述",
+                f"这是 {name} 的初始设定。",
+            )
+        )
+        assert f"已写入 notebook/{name}" in receipt
+        doc = pkg_memstore.parse_memory(run(store.read(name)))
+        assert doc.type == "note"
+
+        # 她自己能用 memory_edit 修改
+        edit_receipt = run(
+            plugin.memory_edit(
+                event, "notebook", name, "append", "", "追加一条新成长。"
+            )
+        )
+        assert f"已修改 notebook/{name}" in edit_receipt
+        assert "追加一条新成长。" in run(store.read(name))
+
+        # 手动遗忘与定期遗忘扫描都不移走自我设定系列
+        report = run(store.forget(name))
+        assert not report.ok and "不能遗忘" in report.message
+        path = store.root / name
+        old = time.time() - 10 * 86400
+        os.utime(path, (old, old))
+
+    assert run(store.forget_stale(86400.0)) == []
+    for name in (
+        "self-profile.md",
+        "self-personality.md",
+        "self-likes.md",
+        "self-speaking-style.md",
+    ):
+        assert store.exists(name)
+
+
 def test_self_is_not_a_recall_candidate(tmp_path):
     """self.md 常驻开头块，私聊和群聊都不再靠召回；否则会重复占召回预算。"""
     plugin = make_plugin(tmp_path)

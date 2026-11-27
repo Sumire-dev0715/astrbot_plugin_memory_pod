@@ -1352,34 +1352,46 @@ class ScopeStore:
             )
 
     def _self_content_problem(self, name: str, content: str) -> str:
-        """导入、历史/回收站/遗忘恢复写 self.md 前的守门（PLAN 3.13.4）。
+        """导入、历史/回收站/遗忘恢复写 self.md / self-*.md 前的守门（PLAN 3.13.4）。
 
         `_commit` 会顺手把类型改回 note；这些路径是"原样恢复"，不改正文，
-        所以类型不是 note 或正文超过 3000 字时整条拒绝，避免绕过固定文件
-        的规则。
+        所以类型不是 note（或 self.md 正文超过 3000 字）时整条拒绝，避免绕过
+        自我设定系列文件的规则。
         """
-        if self.layer != SCOPE_NOTEBOOK or not self_profile.is_self_name(name):
+        if self.layer != SCOPE_NOTEBOOK or not self_profile.is_self_series_name(
+            name
+        ):
             return ""
         doc = parse_memory(content)
         if doc.type and doc.type != self_profile.SELF_TYPE:
+            label = (
+                self_profile.SELF_FILENAME
+                if self_profile.is_self_name(name)
+                else name
+            )
             return (
-                f"{self_profile.SELF_FILENAME} 的类型固定为 "
+                f"{label} 的类型固定为 "
                 f"{self_profile.SELF_TYPE}（这份是 {doc.type}），不能恢复或导入"
             )
-        problem = self_profile.hard_limit_problem(doc.body)
-        if problem:
-            return problem
+        if self_profile.is_self_name(name):
+            problem = self_profile.hard_limit_problem(doc.body)
+            if problem:
+                return problem
         return ""
 
     def _self_import_problem(self, name: str, entry: ImportEntry) -> str:
-        """导入 self.md 前的守门：固定文件不能以已遗忘副本导入。"""
-        if self.layer != SCOPE_NOTEBOOK or not self_profile.is_self_name(name):
+        """导入自我设定系列前的守门：self.md 与 self-*.md 不能以已遗忘副本导入。"""
+        if self.layer != SCOPE_NOTEBOOK or not self_profile.is_self_series_name(
+            name
+        ):
             return ""
         if entry.forgotten:
-            return (
-                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，"
-                "不能作为已遗忘副本导入"
+            label = (
+                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件"
+                if self_profile.is_self_name(name)
+                else f"{name} 属于自我设定系列"
             )
+            return f"{label}，不能作为已遗忘副本导入"
         return self._self_content_problem(name, entry.content)
 
     async def _commit(
@@ -1411,15 +1423,16 @@ class ScopeStore:
             # 留言板没有类型（PLAN 3.10.1）：编辑旧告示时 frontmatter 里
             # 残留的 type 一并去掉；没有 frontmatter 的旧文件也不补 type。
             content = strip_frontmatter_type(content)
-        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
-            # self.md 的类型固定为 note（PLAN 3.13.4）：旧文件或管理页原文
-            # 带来的 agreement/person 类型都在落盘前统一改回 note
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_series_name(name):
+            # self.md 与 self-*.md 自我设定系列的类型固定为 note（PLAN 3.13.4）：
+            # 旧文件或管理页原文带来的 agreement/person 类型都在落盘前统一改回 note
             content = set_memory_type(content, self_profile.SELF_TYPE)
-            # 上限按正文算：超过 3000 字整条拒绝，不截断；管理页与迁移
-            # 脚本走同一个入口，规则只写一份。
-            problem = self_profile.hard_limit_problem(parse_memory(content).body)
-            if problem:
-                return WriteReport(False, problem)
+            if self_profile.is_self_name(name):
+                # self.md 常驻开头块，上限按正文算：超过 3000 字整条拒绝，不截断；
+                # 管理页与迁移脚本走同一个入口，规则只写一份。
+                problem = self_profile.hard_limit_problem(parse_memory(content).body)
+                if problem:
+                    return WriteReport(False, problem)
         if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             return WriteReport(
                 False,
@@ -1850,9 +1863,9 @@ class ScopeStore:
         for header in self.headers():
             if (
                 self.layer == SCOPE_NOTEBOOK
-                and header.file.lower() == self_profile.SELF_FILENAME
+                and self_profile.is_self_series_name(header.file)
             ):
-                # self.md 常驻开头块，是她的身份底稿，不参与遗忘（PLAN 3.13.4）
+                # self.md 与 self-*.md 是她的自我设定系列，不参与遗忘（PLAN 3.13.4）
                 continue
             if header.type in FORGET_EXEMPT_TYPES:
                 continue
@@ -1870,10 +1883,10 @@ class ScopeStore:
         path = self._resolve(name)
         if path is None or name.lower() == INDEX_FILENAME.lower():
             return WriteReport(False, f"文件名不合法：{self.path_rules()}")
-        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+        if self.layer == SCOPE_NOTEBOOK and self_profile.is_self_series_name(name):
             return WriteReport(
                 False,
-                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能遗忘。",
+                f"{name} 属于自我设定系列（self.md / self-*.md），不能遗忘。",
             )
         now = time.time() if now is None else now
         async with self._lock:

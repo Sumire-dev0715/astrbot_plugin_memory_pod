@@ -17,14 +17,37 @@ from __future__ import annotations
 
 # 固定文件名与类型；不区分大小写（大小写不敏感文件系统上只有一个文件）
 SELF_FILENAME = "self.md"
+SELF_SERIES_PREFIX = "self-"
+SELF_FILE_SUFFIX = ".md"
 SELF_TYPE = "note"
 SOFT_LIMIT = 2500
 HARD_LIMIT = 3000
 
 
 def is_self_name(name: str) -> bool:
-    """是否是小本本的固定文件 self.md（不区分大小写）。"""
+    """是否是小本本常驻开头块的固定文件 self.md（不区分大小写）。"""
     return str(name or "").strip().lstrip("/").lower() == SELF_FILENAME
+
+
+def is_self_series_name(name: str) -> bool:
+    """是否是自我设定系列（self.md 或 self-*.md，不区分大小写）。
+
+    self.md 是常驻开头块的总纲，self-*.md 是按主题拆分出的自我设定子文件
+    （如人物设定、性格、喜好、说话习惯）。它们都算她的自我设定：固定
+    type=note、不受 agreement 的管理员限制、不参与遗忘。区别只在于
+    self.md 常驻开头块、不可删除且受 3000 字上限约束，而 self-*.md 作为
+    子文件走正常索引与召回、可由她或管理员自由增删。
+    """
+    cleaned = str(name or "").strip().lstrip("/").lower()
+    if cleaned == SELF_FILENAME:
+        return True
+    if not (
+        cleaned.startswith(SELF_SERIES_PREFIX)
+        and cleaned.endswith(SELF_FILE_SUFFIX)
+    ):
+        return False
+    stem = cleaned[len(SELF_SERIES_PREFIX) : -len(SELF_FILE_SUFFIX)]
+    return bool(stem)
 
 
 def normalize_name(name: str) -> str:

@@ -821,9 +821,13 @@ class MemoryDashboard:
         old = self._file_name(old_raw) if old_raw else ""
         renaming = bool(old) and old != name
         # self.md 是固定文件（PLAN 3.13.4）：不能改名进来或改出去；
-        # 表单模式下类型固定为 note，原文模式也不接受别的类型
+        # self.md 与 self-*.md 自我设定系列在表单与原文模式下类型都固定为 note
         is_self = scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(
             name
+        )
+        is_self_series = (
+            scope == memstore.SCOPE_NOTEBOOK
+            and self_profile.is_self_series_name(name)
         )
         if is_self and name != self_profile.SELF_FILENAME:
             raise ApiError(
@@ -866,11 +870,14 @@ class MemoryDashboard:
             if scope == SCOPE_BOARD:
                 # 留言板没有类型：管理员原文里残留的 type 行也去掉
                 content = memstore.strip_frontmatter_type(content)
-            if is_self:
+            if is_self_series:
                 raw_type = memstore.parse_memory(content).type
                 if raw_type and raw_type != self_profile.SELF_TYPE:
+                    label = (
+                        self_profile.SELF_FILENAME if is_self else name
+                    )
                     raise ApiError(
-                        f"{self_profile.SELF_FILENAME} 的类型固定为 "
+                        f"{label} 的类型固定为 "
                         f"{self_profile.SELF_TYPE}，请改回再保存"
                     )
         else:
@@ -879,8 +886,8 @@ class MemoryDashboard:
                 mem_type = ""
             else:
                 mem_type = _text(body.get("type")).strip().lower()
-                if is_self:
-                    # self.md 固定 type=note；表单里选了别的也不落盘
+                if is_self_series:
+                    # self.md 与 self-*.md 固定 type=note；表单里选了别的也不落盘
                     mem_type = self_profile.SELF_TYPE
                 if mem_type not in memstore.MEMORY_TYPES:
                     raise ApiError(
