@@ -32,6 +32,17 @@ def reminders(req):
     ]
 
 
+def chat_event():
+    """群聊事件：提醒测试默认不看日记提醒（日记提醒只管私聊）。"""
+    return FakeEvent(
+        "Bot-A",
+        "123",
+        umo="Bot-A:GroupMessage:900",
+        group_id="900",
+        group_name="合成测试群",
+    )
+
+
 def turn_contexts(count=3, tail="字" * 400):
     """count 轮、每轮正文够长的历史；用来触发上下文危险水位。"""
     messages = []
@@ -50,7 +61,7 @@ def no_provider(plugin):
 def test_periodic_reminder_every_n_turns(tmp_path):
     plugin = make_plugin(tmp_path, memory_reminder_turns=2)
     no_provider(plugin)
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     seen = []
     texts = []
     reqs = []
@@ -79,7 +90,7 @@ def test_periodic_reminder_every_n_turns(tmp_path):
 def test_periodic_reminder_can_be_disabled(tmp_path):
     plugin = make_plugin(tmp_path, memory_reminder_turns=0)
     no_provider(plugin)
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     for _ in range(5):
         req = make_request()
         run(plugin._process_request(event, req))
@@ -90,7 +101,7 @@ def test_context_reminder_once_per_truncation(tmp_path):
     plugin = make_plugin(tmp_path)
     plugin._astrbot_window = lambda provider, umo: (100, "")
     plugin._astrbot_turn_limit = lambda umo=None: -1
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     contexts = turn_contexts()
 
     first = make_request(contexts=contexts)
@@ -129,7 +140,7 @@ def test_opening_block_counts_toward_context_estimate(tmp_path):
             ),
         )
     )
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     req = make_request()
     run(plugin._process_request(event, req))
     assert reminders(req)
@@ -143,7 +154,7 @@ def test_opening_block_counts_toward_context_estimate(tmp_path):
 def test_conversation_switch_resets_reminder_counters(tmp_path):
     plugin = make_plugin(tmp_path, memory_reminder_turns=2)
     no_provider(plugin)
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     run(plugin._process_request(event, make_request(cid="conv-a")))
     second = make_request(cid="conv-a")
     run(plugin._process_request(event, second))
@@ -162,7 +173,7 @@ def test_turn_limit_triggers_reminder_before_truncation(tmp_path):
     plugin = make_plugin(tmp_path)
     plugin._astrbot_window = lambda provider, umo: (0, "")
     plugin._astrbot_turn_limit = lambda umo=None: 5
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     contexts = [
         {"role": "user", "content": f"问题{i}"} for i in range(3)
     ] + [
@@ -182,7 +193,7 @@ def test_both_triggers_share_one_reminder_block(tmp_path):
     plugin = make_plugin(tmp_path, memory_reminder_turns=1)
     plugin._astrbot_window = lambda provider, umo: (100, "")
     plugin._astrbot_turn_limit = lambda umo=None: -1
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     req = make_request(contexts=turn_contexts())
     run(plugin._process_request(event, req))
     blocks = reminders(req)
@@ -191,17 +202,18 @@ def test_both_triggers_share_one_reminder_block(tmp_path):
     assert "上下文快满了" in blocks[0]
 
 
-def test_reminders_ask_to_review_self_md(tmp_path):
-    """每 N 轮与压缩前的提醒都要加一句回顾 self.md（PLAN 3.13.4）。"""
+def test_periodic_reminder_no_longer_asks_to_review_self_md(tmp_path):
+    """PLAN 3.13.4（2026-11-28 改）：每 N 轮的提醒不再提 self.md。"""
     periodic = make_plugin(tmp_path / "periodic", memory_reminder_turns=1)
     no_provider(periodic)
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     req = make_request()
     run(periodic._process_request(event, req))
     text = reminders(req)[0]
-    assert "self.md" in text
-    assert "没有就不写" in text
+    assert "self.md" not in text
+    assert "已经聊了 1 轮" in text
 
+    # 压缩前的提醒照旧带这一句
     context = make_plugin(tmp_path / "context", memory_reminder_turns=0)
     context._astrbot_window = lambda provider, umo: (100, "")
     context._astrbot_turn_limit = lambda umo=None: -1
@@ -216,7 +228,7 @@ def test_no_reminder_when_memory_disabled(tmp_path):
     plugin = make_plugin(tmp_path, enable_memory=False, memory_reminder_turns=1)
     plugin._astrbot_window = lambda provider, umo: (100, "")
     plugin._astrbot_turn_limit = lambda umo=None: -1
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     req = make_request(contexts=turn_contexts())
     run(plugin._process_request(event, req))
     assert reminders(req) == []
@@ -301,7 +313,7 @@ def test_memory_description_with_reminder_marker_does_not_swallow_reminder(tmp_p
             ),
         )
     )
-    event = FakeEvent("Bot-A", "123")
+    event = chat_event()
     req = make_request()
     run(plugin._process_request(event, req))
     assert any(
@@ -315,6 +327,6 @@ def test_reminder_marks_itself_as_system_notice(tmp_path):
     plugin = make_plugin(tmp_path, memory_reminder_turns=1)
     no_provider(plugin)
     req = make_request()
-    run(plugin._process_request(FakeEvent("Bot-A", "123"), req))
+    run(plugin._process_request(chat_event(), req))
     text = reminders(req)[0]
     assert "这是系统提醒，不要向用户提起它" in text

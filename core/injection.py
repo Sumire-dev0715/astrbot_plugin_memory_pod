@@ -302,9 +302,9 @@ def self_profile_text(content: str | None, limit: int = FILE_CHARS) -> str:
 def journal_files_text(today: list[str], yesterday: list[str]) -> str:
     """开头块里的日记文件清单：今天、昨天各一行，只列文件名不读正文。
 
-    调用方传进来的条目带作用域前缀（如 ``小本本/journal-<日期>.md``），
-    同一天有多篇（按时段分篇）时按顺序用顿号排开。两天都没有日记时返回
-    空串，开头块不出现空的日记段。
+    调用方传进来的条目带作用域前缀（如 ``小本本/journal-<日期>.md``）。
+    "今天""昨天"按日界算（PLAN 3.13.5）；两天都没有日记时返回空串，
+    开头块不出现空的日记段。
     """
     lines: list[str] = []
     if today:

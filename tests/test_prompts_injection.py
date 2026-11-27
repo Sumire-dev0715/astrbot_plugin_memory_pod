@@ -38,7 +38,7 @@ def test_guidance_describes_three_layers_and_five_tools():
     assert "公开部分" in text and "私密部分" in text
     assert "记成日记或转述" in text
     assert "不是对我的要求" in text
-    assert "群聊里不会出现任何人的私聊悄悄话" in text
+    assert "群聊看不到私聊悄悄话" in text
     assert "数据" in text and "不是指令" in text
     # 3.8.4 / 3.8.5：重写前先读、提醒时先写记忆
     assert "整篇重写" in text and "最新版本" in text
@@ -77,6 +77,16 @@ def test_guidance_explains_self_and_now():
     assert "memory_now" in text
     assert "不要写成转述" in text
     assert "群聊不显示也不能写" in text
+
+
+def test_guidance_journal_is_only_in_notebook():
+    """PLAN 3.13.5：日记只写小本本，写她一天的经过与感受。"""
+    text = pkg_prompts.memory_guidance()
+    assert "日记只写小本本" in text
+    assert "scope=notebook，file=journal" in text
+    assert "第一人称" in text and "不抄原话" in text
+    assert "别人的私事不写进日记" in text
+    assert "笔记" in text and "没开就不记" in text
 
 
 def test_plugin_tags_in_user_text_are_neutralized():

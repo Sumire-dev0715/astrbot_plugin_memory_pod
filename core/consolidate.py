@@ -17,7 +17,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from . import expiry
+from . import expiry, journal
 from .memstore import (
     INDEX_FILENAME,
     MEMORY_FILE_SUFFIX,
@@ -48,7 +48,7 @@ CONSOLIDATE_PROMPT = """你是聊天机器人的记忆整理助手。下面是�
 - 合并重复：同一个人（同一个平台 ID）或同一件事分散在几个文件里的，合并进一个文件——人物主档案统一命名为 user-<平台ID>.md，主题档案命名为 user-<平台ID>-<主题>.md（主题用小写英文、数字和连字符）——并删除其余文件；
 - 修正过时与矛盾：同一事实前后矛盾时以较新的为准，删去明显已失效的内容；正文里的相对日期（明天、下周）按写入时间换算成绝对日期；
 - 精简：长期没被用到、内容又明显只是一次性的条目（如早已过去的临时安排）可以删除；有长期价值的即使没用过也保留；
-- 日记（journal）是每日流水账：保持 journal 类型与现有文件名（journal-<日期>.md，可能带时段后缀），不要删除日记文件，也不要把它合并进其他记忆；只在确有重复或过期内容时精简正文；
+- 日记（journal）只写在小本本里，一天一个文件 journal-<日期>.md：整理不新建、不改写、不删除日记，也不要把它合并进其他记忆；
 - 规范格式：{type_rules}；description 写成一句能让人判断"何时该读全文"的钩子；
 - 不编造：只能重组、精简、改写已有信息，不得添加文件里没有的事实；
 - 拿不准的不动。不需要整理就输出空数组。
@@ -139,6 +139,7 @@ def build_prompt(
     now: float | None = None,
     *,
     board: bool = False,
+    allow_journal: bool = True,
     catalog: list[MemoryHeader] | None = None,
     dangling: dict[str, list[str]] | None = None,
     long_files: dict[str, list[str]] | None = None,
@@ -148,7 +149,9 @@ def build_prompt(
 
     catalog 是这一处全部文件的清单（只有文件名与一句话摘要，不含正文），
     让模型知道本批之外还有哪些文件（PLAN 3.12.5）；dangling / long_files
-    是本批文件里的悬空链接与偏长原因（PLAN 3.12.6）。
+    是本批文件里的悬空链接与偏长原因（PLAN 3.12.6）。allow_journal 只在
+    小本本为真：悄悄话与留言板里没有日记，type 规则也不列出 journal
+    （PLAN 3.13.5）。
     """
     blocks: list[str] = []
     skipped: list[str] = []
@@ -162,10 +165,11 @@ def build_prompt(
             f"=== {header.file}（{age_label(header.updated, now)}写入，"
             f"{usage_label(header, now)}）===\n{content.strip()}"
         )
+    type_names = "person、agreement、note" + ("、journal" if allow_journal else "")
     type_rules = (
         "留言板告示没有类型，不要写 type"
         if board
-        else "type 只能是 person、agreement、note、journal 之一，"
+        else f"type 只能是 {type_names} 之一，"
         "人物档案的文件名和 type 必须对上；agreement 类正文附 "
         "**Why:** 与 **How to apply:** 两行"
     )
@@ -398,7 +402,10 @@ def operations_from_payload(
         allow_fix=True,
         max_operations=None,
     )
-    return ops or []
+    # 整理不写日记：页面回传的方案再校验一遍时也把日记条目挡在外面
+    return [
+        op for op in (ops or []) if not journal.is_journal(op.file, op.type)
+    ]
 
 
 def _plan_entries(raw) -> list:
@@ -425,6 +432,34 @@ def requested_files(raw) -> set[str]:
         if file:
             files.add(file)
     return files
+
+
+def without_journals(raw) -> tuple[object, list[str]]:
+    """去掉方案里的日记条目；返回 (清理后的方案, 被去掉的文件名)。
+
+    整理不新建、不改写日记（PLAN 3.13.5）：模型输出与管理页回传的方案
+    里即使出现日记，也不能落盘。悄悄话整理里出现日记条目时尤其要拦，
+    否则等于在悄悄话里新建日记。返回值保持原来的类型（列表或 JSON
+    文本），调用方可以继续按原流程解析。
+    """
+    entries = _plan_entries(raw)
+    kept: list = []
+    dropped: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            kept.append(entry)
+            continue
+        file = _plan_file(entry)
+        mem_type = str(entry.get("type", "") or "").strip().lower()
+        if file and journal.is_journal(file, mem_type):
+            dropped.append(file)
+            continue
+        kept.append(entry)
+    if isinstance(raw, str):
+        return json.dumps(kept, ensure_ascii=False), dropped
+    if isinstance(raw, list):
+        return kept, dropped
+    return raw, dropped
 
 
 def missing_write_files(raw, ops: list[Operation]) -> set[str]:

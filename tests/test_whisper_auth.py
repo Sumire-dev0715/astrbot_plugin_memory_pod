@@ -100,9 +100,9 @@ def test_three_states_times_three_write_tools(tmp_path, state, tool):
     assert "悄悄话" in str(rows[-1].get("reason") or "")
 
 
-@pytest.mark.parametrize("state", [STATE_READONLY, STATE_NONE])
-def test_journal_writes_refused_without_open(tmp_path, state):
-    """file=journal 写悄悄话同样被拒绝：日记也是悄悄话内容。"""
+@pytest.mark.parametrize("state", [STATE_ON, STATE_READONLY, STATE_NONE])
+def test_journal_writes_refused_in_whisper_whatever_the_grant(tmp_path, state):
+    """日记只写在小本本（PLAN 3.13.5）：悄悄话开着也拒绝，回执指向小本本。"""
     plugin = make_plugin(tmp_path)
     event = private_event()
     store = whisper(plugin, event)
@@ -111,7 +111,7 @@ def test_journal_writes_refused_without_open(tmp_path, state):
     receipt = run(
         plugin.memory_edit(event, "whisper", "journal", "append", "", "私密流水")
     )
-    assert "小本本" in receipt and "不要记" in receipt
+    assert "日记只写在小本本" in receipt and "没开就不记" in receipt
     assert not [name for name in store.list_files() if name.startswith("journal-")]
 
     receipt = run(
@@ -119,20 +119,30 @@ def test_journal_writes_refused_without_open(tmp_path, state):
             event, "whisper", "journal", "note", "摘要", "私密流水"
         )
     )
-    assert "小本本" in receipt and "不要记" in receipt
-    assert len(denied_rows(store)) == 2
+    assert "日记只写在小本本" in receipt
+    receipt = run(
+        plugin.memory_write(
+            event, "whisper", "diary.md", "journal", "摘要", "私密流水"
+        )
+    )
+    assert "日记只写在小本本" in receipt
+    assert not [name for name in store.list_files() if name == "diary.md"]
+    assert not [name for name in store.list_files() if name.startswith("journal-")]
 
 
-def test_journal_write_allowed_when_open(tmp_path):
+def test_journal_append_in_whisper_refused_even_when_open(tmp_path):
     plugin = make_plugin(tmp_path)
     event = private_event()
     grant(plugin, STATE_ON)
     receipt = run(
         plugin.memory_edit(event, "whisper", "journal", "append", "", "私密流水")
     )
-    assert "已写日记" in receipt
-    store = whisper(plugin, event)
-    assert [name for name in store.list_files() if name.startswith("journal-")]
+    assert "日记只写在小本本" in receipt
+    assert not [
+        name
+        for name in whisper(plugin, event).list_files()
+        if name.startswith("journal-")
+    ]
 
 
 def test_admin_also_needs_open(tmp_path):
@@ -164,17 +174,17 @@ def test_group_whisper_writes_are_not_restricted(tmp_path):
     assert "已修改 whisper/secret.md" in run(
         plugin.memory_edit(event, "whisper", "secret.md", "append", "", "补充")
     )
-    assert "已写日记" in run(
+    # 群聊的悄悄话同样没有日记层（PLAN 3.13.5）
+    assert "日记只写在小本本" in run(
         plugin.memory_edit(event, "whisper", "journal", "append", "", "群里流水")
     )
+    assert not [name for name in store.list_files() if name.startswith("journal-")]
+    # 群聊的读取、召回照旧
+    assert "只在这个群" in run(plugin.memory_read(event, "whisper", "secret.md"))
     assert "已删除 whisper/secret.md" in run(
         plugin.memory_delete(event, "whisper", "secret.md", "清理")
     )
     assert not denied_rows(store)
-    # 群聊的读取、召回照旧
-    journal = next(name for name in store.list_files() if name.startswith("journal-"))
-    assert "群里流水" in run(plugin.memory_read(event, "whisper", journal))
-    assert journal in store.list_files()
 
 
 def test_group_opening_block_has_no_whisper_status(tmp_path):

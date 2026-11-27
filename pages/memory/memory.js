@@ -17,6 +17,22 @@
   const store = MP.store;
   const S = store.S;
   const TYPES = ["person", "agreement", "note", "journal"];
+  // 日记只写在小本本（PLAN 3.13.5）：文件名与 type 任一命中都算日记
+  const JOURNAL_RE = /^journal-\d{4}-\d{2}-\d{2}/i;
+  function isJournalFile(name) {
+    return JOURNAL_RE.test(String(name || ""));
+  }
+  function isJournalType(type) {
+    return String(type || "").toLowerCase() === "journal";
+  }
+  /** 编辑器的类型选项：小本本才有日记；编辑旧的悄悄话日记时保留它本来的类型 */
+  function typesFor(r, current) {
+    const types = r.scope === "notebook" ? TYPES.slice() : TYPES.filter(function (type) { return type !== "journal"; });
+    if (current && types.indexOf(current) < 0) {
+      types.unshift(current);
+    }
+    return types;
+  }
   // 与 core/memstore.py 的 _SAFE_NAME_RE 同长度：整个文件名（含 .md）最多 121 个字符，
   // 所以 .md 之前最多 1 + 117 个字符（tests/test_page_source.py 逐个长度核对过）
   const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,117}\.md$/;
@@ -1307,6 +1323,13 @@
    */
   async function moveFile(view, r, name) {
     const toNotebook = r.scope === "whisper";
+    // 日记只写在小本本（PLAN 3.13.5）：小本本里的日记不能移到悄悄话
+    // 或留言板；旧悄悄话日记搬到小本本是允许的（那是回到唯一的位置）。
+    const row = findRow(r, name);
+    if (!toNotebook && (isJournalFile(name) || (row && isJournalType(row.type)))) {
+      ui.toast(t("journalOnlyNotebook"), "error");
+      return;
+    }
     let info = null;
     try {
       info = await ui.apiGet("migrate/info");
@@ -1914,7 +1937,7 @@
             touch();
           },
         },
-        TYPES.map(function (type) {
+        typesFor(r, cur.type).map(function (type) {
           return h("option", { value: type, selected: cur.type === type }, t("type_" + type));
         })
       );
@@ -2017,6 +2040,14 @@
         return;
       }
       const name = normalizeName(cur.file);
+      // 日记只写在小本本（PLAN 3.13.5）：悄悄话与留言板里新建、改名或
+      // 原文写入日记都在前端先拦一次；后端同样会拒绝。
+      const rawJournal = st.mode === "raw" && /(^|\n)\s*type:\s*journal\s*($|\n)/i.test(cur.raw || "");
+      const formJournal = st.mode === "form" && isJournalType(cur.type);
+      if (r.scope !== "notebook" && (isJournalFile(name) || formJournal || rawJournal)) {
+        ui.toast(t("journalOnlyNotebook"), "error");
+        return;
+      }
       const renamed = !opts.isNew && name !== base.file;
       const before = opts.isNew ? "" : st.mode === "raw" ? base.raw : formText(board, base);
       const after = st.mode === "raw" ? cur.raw : formText(board, Object.assign({}, cur, { file: name }));
@@ -2958,6 +2989,8 @@
 
   MP.memory = {
     TYPES: TYPES,
+    isJournalFile: isJournalFile,
+    isJournalType: isJournalType,
     listPane: listPane,
     detailFor: detailFor,
     conversationPane: conversationPane,

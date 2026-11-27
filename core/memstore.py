@@ -21,9 +21,9 @@ updated 算），agreement 类最后丢；剩下的行保持原顺序，末尾�
 漏登记、格式跑偏这一整类错误。索引接近注入上限时在写入回执里提醒合并
 记忆文件。工具读文件读到的始终是完整文件（截断只发生在注入通道）。
 
-日记（journal）是流水账而不是稳定事实，不占单独的索引行：非日记行保持
-原顺序，日记在索引末尾折叠成"最近两篇 + 一行汇总"的块，判定与折叠规则
-见 core/journal.py。
+日记（journal）是她这一天的经历和感受，不是稳定事实，不占单独的索引
+行：非日记行保持原顺序，日记在索引末尾折叠成"最近两篇 + 一行汇总"的块，
+判定、日界与折叠规则见 core/journal.py。
 
 留言板每条告示带署名（写在 frontmatter 的 metadata.signature），开头块
 按从新到旧注入全文；告示还可以带可选的到期日（metadata.expires，
@@ -86,12 +86,6 @@ MAX_SIGNATURE_CHARS = 100
 # 被拒绝的写入在审计里的动作名（PLAN 3.13.3：悄悄话授权不足的拒绝也要留档）
 AUDIT_DENIED = "deny"
 
-# 日记：当天这一篇超过这么多字就另开一篇，文件名按开篇时的时段加后缀
-# （PLAN 3.13.5）。一天一篇，不再接着前几天写。
-JOURNAL_MAX_CHARS = 3000
-# 单次追加给日记的流水上限；与写入层的单条正文上限一致，超出整条拒绝，
-# 绝不静默截断。
-MAX_JOURNAL_APPEND_CHARS = 8000
 
 # 插件自动维护的三个戳（写在 frontmatter 的 metadata 下）：
 #   created  首次写入时间；改写、整理都不会把老记忆变"新"
@@ -985,6 +979,7 @@ class ScopeStore:
         origin_record: origin_mod.Origin | None = None,
         audit: history.AuditContext | None = None,
         previous: str | None = None,
+        enforce_limits: bool = True,
     ) -> WriteReport:
         """写入记忆文件并自动同步索引行（钩子取自 frontmatter description）。
 
@@ -993,6 +988,8 @@ class ScopeStore:
         是工具写入的来源记录，并进 metadata.origin。audit 只进审计日志。
         previous 用来在改名这类"新名字下还没有文件"的写入里继承旧文件的
         created / source / origin；不传时读取同名文件（或它的遗忘副本）。
+        enforce_limits=False 供一次性迁移脚本使用：日记字数上限只管聊天
+        工具与管理页，旧数据拆分不受 3000 字限制（PLAN 3.13.5）。
         """
         # 与 _resolve 同样的归一化：索引守门与索引行都要用整理后的名字，
         # 否则 " MEMORY.md" / "/MEMORY.md" 能绕过守门，索引行也会写错
@@ -1035,6 +1032,7 @@ class ScopeStore:
                 now=now,
                 origin_record=origin_record,
                 audit=audit,
+                enforce_limits=enforce_limits,
             )
 
     # ------------------------------------------------------------ 日记
@@ -1047,19 +1045,20 @@ class ScopeStore:
         actor: str = "",
         source: str = "",
         tz: tzinfo | None = None,
+        day_start_hour: int = journal.DEFAULT_DAY_START_HOUR,
         origin_record: origin_mod.Origin | None = None,
         audit: history.AuditContext | None = None,
     ) -> WriteReport:
-        """把一段流水写进当天这一篇日记（PLAN 3.13.5）。
+        """把一段日记正文写进这一天的那一篇（PLAN 3.13.5）。
 
-        日记按日历日期写：当天还没有日记就新开一篇 journal-<日期>.md；
-        当天这一篇正文超过 JOURNAL_MAX_CHARS 字时另开一篇，文件名按开篇
-        时的时段加后缀（-morning 6–12、-afternoon 12–18、-evening 18–24、
-        -night 0–6），同一时段又写满时再加序号。时区由调用方传入 AstrBot
-        配置的时区（3.9.2 第 1 条），没传就用本机时区。
+        一天一个文件 ``journal-<日期>.md``：当天还没有就新开一篇，已有就
+        追加到末尾；不再按时段加后缀、也不再加序号。日期按日界算
+        （``day_start_hour``，默认 5 点），时区由调用方传入 AstrBot 配置
+        的时区（3.9.2 第 1 条），没传就用本机时区。
 
-        追加的段落前由插件加一行来源，如"08:30 小明（群聊）"，只写时间和
-        "群聊/私聊"，不写群名（PLAN 3.9.1 第 3 条）。
+        正文全由她自己写，插件不再自动加"时间 + 来源"行；frontmatter 与
+        日期小标题照旧。超过 3000 字的写入由写入层拒绝，超过 2500 字时
+        回执提醒她写短一点。
         """
         async with self._journal_lock:
             return await self._write_journal_locked(
@@ -1068,6 +1067,7 @@ class ScopeStore:
                 actor=actor,
                 source=source,
                 tz=tz,
+                day_start_hour=day_start_hour,
                 origin_record=origin_record,
                 audit=audit,
             )
@@ -1080,6 +1080,7 @@ class ScopeStore:
         actor: str = "",
         source: str = "",
         tz: tzinfo | None = None,
+        day_start_hour: int = journal.DEFAULT_DAY_START_HOUR,
         origin_record: origin_mod.Origin | None = None,
         audit: history.AuditContext | None = None,
     ) -> WriteReport:
@@ -1087,62 +1088,30 @@ class ScopeStore:
         text = (text or "").strip()
         if not text:
             return WriteReport(False, "日记内容为空，未写入。")
-        if len(text) > MAX_JOURNAL_APPEND_CHARS:
-            return WriteReport(
-                False,
-                f"日记内容超过单次 {MAX_JOURNAL_APPEND_CHARS} 字上限，请精简后重写",
-            )
-        stamp_line = origin_mod.journal_line(origin_record, tz)
-        if stamp_line:
-            text = f"{stamp_line}\n{text}"
-        date = expiry.local_date(now, tz).isoformat()
-        headers = await asyncio.to_thread(self.headers)
-        # 只认文件名日期是今天的日记；旧的多天混写文件不再续写，由拆分
-        # 脚本处理（PLAN 3.13.5）。按文件名里的开篇先后选当天最新一篇，
-        # 不看 updated：整理记忆重写旧日记会把它刷成当前时间。
-        today = [
-            header
-            for header in headers
-            if journal.is_journal(header.file, header.type)
-            and journal.journal_date(header.file) == date
-        ]
-        latest = max(
-            today,
-            key=lambda header: journal.journal_order(header.file),
-            default=None,
-        )
-        if latest is not None:
-            content = await self.read(latest.file) or ""
-            body_chars = len(parse_memory(content).body)
+        date = journal.journal_day(now, day_start_hour, tz).isoformat()
+        name = journal.daily_name(date)
+        content = await self.read(name)
+        if content is not None:
             headings = journal.heading_dates(content)
-            heading_cost = (
-                0
+            block = (
+                f"\n\n{text}"
                 if headings and headings[-1] == date
-                else len(f"## {date}") + 4
+                else f"\n\n## {date}\n\n{text}"
             )
-            if content and body_chars + len(text) + heading_cost + 2 <= JOURNAL_MAX_CHARS:
-                block = (
-                    f"\n\n{text}"
-                    if headings and headings[-1] == date
-                    else f"\n\n## {date}\n\n{text}"
-                )
-                report = await self.edit(
-                    latest.file,
-                    "",
-                    block,
-                    mode="append",
-                    actor=actor,
-                    source=source,
-                    now=now,
-                    origin_record=origin_record,
-                    audit=audit,
-                )
-                report.file = latest.file
-                report.new = False
-                return report
-        name = journal.next_daily_name(
-            date, now, tz, {header.file for header in headers}
-        )
+            report = await self.edit(
+                name,
+                "",
+                block,
+                mode="append",
+                actor=actor,
+                source=source,
+                now=now,
+                origin_record=origin_record,
+                audit=audit,
+            )
+            report.file = name
+            report.new = False
+            return report
         content = compose_memory(
             name[: -len(MEMORY_FILE_SUFFIX)],
             f"{date} 的日记",
@@ -1409,6 +1378,7 @@ class ScopeStore:
         now: float | None = None,
         origin_record: origin_mod.Origin | None = None,
         audit: history.AuditContext | None = None,
+        enforce_limits: bool = True,
     ) -> WriteReport:
         """持锁落盘：补戳 → 体积守门 → 存旧版 → 原子写 → 失效头缓存 → 同步索引行。"""
         content = stamp_memory(
@@ -1433,6 +1403,17 @@ class ScopeStore:
                 problem = self_profile.hard_limit_problem(parse_memory(content).body)
                 if problem:
                     return WriteReport(False, problem)
+        limit_hint = ""
+        if enforce_limits and self.layer == SCOPE_NOTEBOOK:
+            # 日记与 self.md 同一套字数规则（PLAN 3.13.5）：按正文算，
+            # 超过 3000 字整条拒绝，超过 2500 字写入照常但回执提醒写短一点。
+            # 管理页改日记也走这里，聊天工具与页面只有这一份规则。
+            doc = parse_memory(content)
+            if journal.is_journal(name, doc.type):
+                problem = journal.hard_limit_problem(doc.body)
+                if problem:
+                    return WriteReport(False, problem)
+                limit_hint = journal.soft_limit_hint(doc.body)
         if len(content.encode("utf-8")) > MAX_FILE_BYTES:
             return WriteReport(
                 False,
@@ -1470,6 +1451,8 @@ class ScopeStore:
             self._sync_index_line, name, description
         )
         message = f"{done}，索引行已同步"
+        if limit_hint:
+            message += "。" + limit_hint
         if not from_frontmatter:
             message += (
                 "（未找到 frontmatter 的 description，索引钩子暂取正文首行；"

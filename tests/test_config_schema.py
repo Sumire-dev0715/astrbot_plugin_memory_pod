@@ -27,6 +27,8 @@ def test_schema_has_exactly_the_remaining_configs():
         "recall_max_files",
         "recall_full_files",
         "memory_reminder_turns",
+        "journal_day_start_hour",
+        "journal_reminder_hour",
         "history_keep_days",
         "trash_keep_days",
         "enable_forgetting",
@@ -70,6 +72,18 @@ def test_reminder_turns_config_defaults_to_10_and_can_be_disabled():
     assert schema["type"] == "int"
     assert "填 0" in schema["hint"]
     assert "截断或压缩" in schema["hint"]
+
+
+def test_journal_configs_default_and_explain_day_boundary():
+    schema = items()
+    assert schema["journal_day_start_hour"]["default"] == 5
+    assert schema["journal_day_start_hour"]["type"] == "int"
+    assert "0" in schema["journal_day_start_hour"]["hint"]
+    assert "日历" in schema["journal_day_start_hour"]["hint"]
+    assert schema["journal_reminder_hour"]["default"] == 22
+    assert schema["journal_reminder_hour"]["type"] == "int"
+    assert "一天只提醒一次" in schema["journal_reminder_hour"]["hint"]
+    assert "群聊不提醒" in schema["journal_reminder_hour"]["hint"]
 
 
 def test_metadata_version_and_no_removed_features():
@@ -123,6 +137,8 @@ def test_numeric_configs_use_sliders_with_the_documented_ranges():
         "recall_max_files",
         "recall_full_files",
         "memory_reminder_turns",
+        "journal_day_start_hour",
+        "journal_reminder_hour",
         "forget_after_days",
         "history_keep_days",
         "trash_keep_days",

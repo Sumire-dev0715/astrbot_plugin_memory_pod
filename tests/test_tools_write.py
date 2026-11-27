@@ -17,6 +17,7 @@ from support import (
     main,
     make_plugin,
     pkg_memstore,
+    pkg_journal,
     pkg_origin,
     pkg_writer,
     person_file,
@@ -226,7 +227,7 @@ def test_memory_edit_journal_uses_plugin_chosen_file(tmp_path):
             event, "notebook", "journal", "append", "", "今天修好了 bug"
         )
     )
-    date = time.strftime("%Y-%m-%d")
+    date = pkg_journal.journal_day(time.time(), 5).isoformat()
     name = f"journal-{date}.md"
     assert f"已写日记 notebook/{name}" in receipt
     content = run(store.read(name))
@@ -243,7 +244,7 @@ def test_memory_edit_journal_uses_plugin_chosen_file(tmp_path):
     assert "只支持 append" in run(
         plugin.memory_edit(event, "notebook", "journal", "replace", "x", "y")
     )
-    assert "留言板不记日记" in run(
+    assert "日记只写在小本本" in run(
         plugin.memory_edit(
             FakeEvent("Bot-A", "1", admin=True),
             "board",
@@ -258,7 +259,7 @@ def test_memory_edit_journal_uses_plugin_chosen_file(tmp_path):
             event, "notebook", f"journal-{date}.md", "append", "", "正文"
         )
     )
-    # 悄悄话里也可以记日记
+    # 日记只写在小本本：悄悄话里即使开着也拒绝
     receipt = run(
         plugin.memory_edit(
             FakeEvent("Bot-A", "123"),
@@ -269,7 +270,11 @@ def test_memory_edit_journal_uses_plugin_chosen_file(tmp_path):
             "私密流水",
         )
     )
-    assert "已写日记 whisper/" in receipt
+    assert "日记只写在小本本" in receipt and "笔记" in receipt
+    whisper = plugin._store.whisper_scope(
+        pkg_memstore.safe_key("Bot-A:FriendMessage:123")
+    )
+    assert not [name for name in whisper.list_files() if name.startswith("journal-")]
 
 
 # ---------------------------------------------------------------- memory_delete
@@ -969,7 +974,8 @@ def test_reminder_and_opening_never_contain_group_name(tmp_path):
         assert GROUP_NAME not in text and GROUP_NUMBER not in text
 
 
-def test_journal_append_prepends_source_line_without_group_name(tmp_path):
+def test_journal_append_does_not_add_source_line(tmp_path):
+    """PLAN 3.13.5：日记追加不再自动加“时间 + 来源”，群名与来源都不进正文。"""
     plugin = make_plugin(tmp_path)
     store = notebook(plugin)
     event = group_event(name="小明", card="小明卡片")
@@ -980,20 +986,15 @@ def test_journal_append_prepends_source_line_without_group_name(tmp_path):
     name = next(item for item in store.list_files() if item.startswith("journal-"))
     content = run(store.read(name))
     body = pkg_memstore.parse_memory(content).body
-    assert re.search(r"^\d{2}:\d{2} 小明卡片（群聊）$", body, re.M)
+    assert not re.search(r"^\d{2}:\d{2} .+（(群聊|私聊)）$", body, re.M)
     assert "修好了 bug" in body
     assert GROUP_NAME not in content and GROUP_NUMBER not in content
 
     private = FakeEvent("Bot-A", "123", umo="Bot-A:FriendMessage:123", name="小明")
-    run(plugin.memory_edit(private, "whisper", "journal", "append", "", "私密流水"))
-    whisper = plugin._store.whisper_scope(pkg_memstore.safe_key(private.unified_msg_origin))
-    whisper_name = next(
-        item for item in whisper.list_files() if item.startswith("journal-")
-    )
-    whisper_body = pkg_memstore.parse_memory(
-        run(whisper.read(whisper_name))
-    ).body
-    assert re.search(r"^\d{2}:\d{2} 小明（私聊）$", whisper_body, re.M)
+    run(plugin.memory_edit(private, "notebook", "journal", "append", "", "私聊里的一天"))
+    body = pkg_memstore.parse_memory(run(store.read(name))).body
+    assert "私聊里的一天" in body
+    assert not re.search(r"^\d{2}:\d{2} .+（(群聊|私聊)）$", body, re.M)
 
 
 def test_origin_lists_multiple_recent_sources(tmp_path):
@@ -1619,7 +1620,7 @@ def test_unknown_type_file_is_read_and_searched_as_note(tmp_path):
 
 
 def test_memory_edit_journal_uses_configured_timezone(tmp_path, monkeypatch):
-    """PLAN 3.13.5：日记日期与时段按 AstrBot 配置的时区算。"""
+    """PLAN 3.13.5：日记日期按 AstrBot 的时区与日界算。"""
     from datetime import datetime, timedelta, timezone
 
     plugin = make_plugin(tmp_path)
@@ -1631,6 +1632,50 @@ def test_memory_edit_journal_uses_configured_timezone(tmp_path, monkeypatch):
     receipt = run(
         plugin.memory_edit(event, "notebook", "journal", "append", "", "夜里的一段")
     )
-    assert "已写日记 notebook/journal-2026-11-28.md" in receipt, receipt
+    # +8 时区的 01:30 还在日界 5 点之前，算 11 月 27 日的日记
+    assert "已写日记 notebook/journal-2026-11-27.md" in receipt, receipt
     files = plugin._store.notebook_scope("Bot-A").list_files()
-    assert "journal-2026-11-28.md" in files
+    assert "journal-2026-11-27.md" in files
+
+
+def test_memory_edit_journal_honours_day_start_zero(tmp_path, monkeypatch):
+    """日界填 0 时就是纯日历日期：同一时刻写进 +8 时区的 11 月 28 日。"""
+    from datetime import datetime, timedelta, timezone
+
+    plugin = make_plugin(tmp_path, journal_day_start_hour=0)
+    tz = timezone(timedelta(hours=8))
+    plugin.expiry_timezone = lambda: tz
+    fixed = datetime(2026, 11, 27, 17, 30, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(main.time, "time", lambda: fixed)
+    receipt = run(
+        plugin.memory_edit(
+            FakeEvent("Bot-A", "123"), "notebook", "journal", "append", "", "夜里的一段"
+        )
+    )
+    assert "已写日记 notebook/journal-2026-11-28.md" in receipt, receipt
+
+
+def test_memory_edit_journal_soft_and_hard_limits(tmp_path):
+    """聊天工具写日记也走 2500/3000 字规则（PLAN 3.13.5）。"""
+    plugin = make_plugin(tmp_path)
+    event = FakeEvent("Bot-A", "123")
+    first = run(
+        plugin.memory_edit(
+            event, "notebook", "journal", "append", "", "甲" * 2495
+        )
+    )
+    assert "已写日记" in first
+
+    second = run(
+        plugin.memory_edit(
+            event, "notebook", "journal", "append", "", "乙" * 20
+        )
+    )
+    assert "2500" in second and "写短一点" in second
+
+    before = run(plugin.memory_edit(event, "notebook", "journal", "append", "", "丙" * 600))
+    assert "超过 3000" in before and "精简" in before
+    # 被拒绝的正文没有落盘
+    store = plugin._store.notebook_scope("Bot-A")
+    content = run(store.read(next(name for name in store.list_files() if name.startswith("journal-"))))
+    assert "丙" * 20 not in content

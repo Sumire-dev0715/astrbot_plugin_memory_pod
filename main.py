@@ -54,6 +54,7 @@ from .core import (
     injection,
     insights,
     journal,
+    journal_reminder,
     memstore,
     now as now_state,
     origin,
@@ -164,6 +165,9 @@ class RuntimeSession:
     index_loaded: bool = False
     # 生成快照时的本地日期；跨天后第一轮重建（按 AstrBot 配置的时区算）
     index_day: date | None = None
+    # 生成快照时的"日记日"；到日界后的第一轮也要重建，今天/昨天的
+    # 日记文件名与日记提醒都按它算（PLAN 3.13.5）
+    index_journal_day: date | None = None
     # 私聊人物档案的快照签名（(pin, 平台, 发送者)）；身份变了就重建
     index_pin_key: tuple = ()
     # 开头块里已钉住的人物档案：ref -> 注入时的内容摘要（检测快照后的修改）
@@ -195,6 +199,7 @@ class RuntimeSession:
         self.index_block = None
         self.index_loaded = False
         self.index_day = None
+        self.index_journal_day = None
         self.index_pin_key = ()
         self.index_pinned = {}
         self.index_refs = set()
@@ -234,6 +239,18 @@ class MemoryPodPlugin(Star):
         # 心情与近况（PLAN 3.13.4）：同一个机器人的所有私聊共用一份，
         # 和开头块分开存，改心情不会让开头块的提示词缓存失效
         self._now = now_state.NowState(self._state_dir / now_state.FILENAME)
+        # 日记提醒（PLAN 3.13.5）：每个机器人每天提醒一次，提醒过的日子
+        # 记在 state/ 里，重启不重复
+        self._journal_reminder = journal_reminder.JournalReminderState(
+            self._state_dir / journal_reminder.FILENAME
+        )
+        # 日界与提醒时刻：不是 0–23 的整数时回退默认值并记 warning
+        self._journal_day_start = self._journal_hour(
+            "journal_day_start_hour", journal.DEFAULT_DAY_START_HOUR
+        )
+        self._journal_reminder_hour = self._journal_hour(
+            "journal_reminder_hour", journal.DEFAULT_REMINDER_HOUR
+        )
         try:
             migrated = self._whisper_grants.migrate(self._whisper_grant_seeds())
         except OSError as exc:
@@ -299,6 +316,48 @@ class MemoryPodPlugin(Star):
             return int(self._cfg(key, default))
         except (TypeError, ValueError):
             return default
+
+    def _journal_hour(self, key: str, default: int) -> int:
+        """读日界 / 日记提醒的小时；不是 0–23 的整数时回退默认值并记 warning。"""
+        raw = self._cfg(key, default)
+        value, valid = journal.parse_hour(raw, default)
+        if not valid:
+            logger.warning(
+                LOG_PREFIX
+                + f"配置 {key} 必须是 0–23 的整数（现在是 {raw!r}），"
+                f"已改用默认值 {default}"
+            )
+        return value
+
+    def journal_day_start_hour(self) -> int:
+        """日记的日界（PLAN 3.13.5）；测试桩没走 __init__ 时按需初始化。"""
+        value = getattr(self, "_journal_day_start", None)
+        if value is None:
+            value = self._journal_hour(
+                "journal_day_start_hour", journal.DEFAULT_DAY_START_HOUR
+            )
+            self._journal_day_start = value
+        return value
+
+    def journal_reminder_hour(self) -> int:
+        """日记提醒的时刻（PLAN 3.13.5）；测试桩没走 __init__ 时按需初始化。"""
+        value = getattr(self, "_journal_reminder_hour", None)
+        if value is None:
+            value = self._journal_hour(
+                "journal_reminder_hour", journal.DEFAULT_REMINDER_HOUR
+            )
+            self._journal_reminder_hour = value
+        return value
+
+    def _journal_reminder_state(self) -> journal_reminder.JournalReminderState:
+        """日记提醒的已提醒记录；测试桩没走 __init__ 时按需初始化。"""
+        state = getattr(self, "_journal_reminder", None)
+        if state is None:
+            state = journal_reminder.JournalReminderState(
+                self._state_dir / journal_reminder.FILENAME
+            )
+            self._journal_reminder = state
+        return state
 
     # ============================================================ 会话运行时
 
@@ -953,6 +1012,7 @@ class MemoryPodPlugin(Star):
                 req,
                 rt,
                 umo,
+                event=event,
                 truncated=truncated,
                 estimate=rt.stats.estimate,
             )
@@ -963,14 +1023,16 @@ class MemoryPodPlugin(Star):
         rt: RuntimeSession,
         umo: str,
         *,
+        event: AstrMessageEvent,
         truncated: bool,
         estimate: int,
     ) -> None:
-        """按 PLAN 3.8.5 决定本轮要不要加写记忆提醒。
+        """按 PLAN 3.8.5 与 3.13.5 决定本轮要不要加提醒。
 
-        提醒与召回块放在同一位置（_no_save 附加内容），不进会话历史。
-        上下文触发的提醒发过一次后不再每轮重复；AstrBot 真的截断或压缩了
-        历史、或上下文回到安全水位后复位，下一次逼近时再提醒。
+        写记忆提醒与日记提醒放在同一个位置（_no_save 附加内容），不进
+        会话历史；有日记提醒时并进同一个块。上下文触发的提醒发过一次后
+        不再每轮重复；AstrBot 真的截断或压缩了历史、或上下文回到安全
+        水位后复位，下一次逼近时再提醒。
         """
         rt.turn_count += 1
         if truncated:
@@ -993,13 +1055,72 @@ class MemoryPodPlugin(Star):
             plan = reminder.ReminderPlan(periodic=plan.periodic)
         elif not at_risk:
             rt.reminder_sent = False
-        if not plan.wanted:
+        journal_lines: tuple[str, ...] = ()
+        journal_day: date | None = None
+        if self._is_private_event(event):
+            journal_lines, journal_day = await self._journal_reminder_lines(
+                event, time.time()
+            )
+        if not plan.wanted and not journal_lines:
             return
-        block = reminder.build_block(plan, every)
+        block = reminder.build_block(plan, every, extra=journal_lines)
         if block:
             self._attach_temp_part(req, block, REMINDER_MARKER)
+            if journal_lines and journal_day is not None:
+                self._mark_journal_reminder(event, journal_day)
         if at_risk:
             rt.reminder_sent = True
+
+    async def _journal_reminder_lines(
+        self, event: AstrMessageEvent, now: float
+    ) -> tuple[tuple[str, ...], date | None]:
+        """今天该不该提醒写日记；返回 (提醒正文, 日记日)。
+
+        只管私聊；到了 ``journal_reminder_hour`` 以后、这一天还没写过小本本
+        日记、也没有提醒过，才提醒。是否写过按小本本里日期为这一天的日记
+        文件判断（PLAN 3.13.5）。
+        """
+        tz = self.expiry_timezone()
+        start_hour = self.journal_day_start_hour()
+        day = journal.journal_day(now, start_hour, tz)
+        if not journal.reminder_due(
+            now, start_hour, self.journal_reminder_hour(), tz
+        ):
+            return (), None
+        platform = self._notebook_platform(event)
+        if not platform:
+            return (), None
+        if self._journal_reminder_state().reminded(platform, day):
+            return (), None
+        if await self._journal_written(platform, day):
+            return (), None
+        return journal.reminder_lines(), day
+
+    def _notebook_platform(self, event: AstrMessageEvent) -> str:
+        """日记与提醒按机器人（平台 ID）分开；与 _notebook_scope 同一个键。"""
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        return self._event_actor(event) or self._platform_of(umo)
+
+    async def _journal_written(self, platform: str, day: date) -> bool:
+        """这一天的日记文件是否已经写在小本本里。"""
+        store = self._store.notebook_scope(platform)
+        headers = await asyncio.to_thread(store.headers)
+        key = day.isoformat()
+        return any(
+            journal.is_journal(header.file, header.type)
+            and journal.journal_date(header.file) == key
+            for header in headers
+        )
+
+    def _mark_journal_reminder(self, event: AstrMessageEvent, day: date) -> None:
+        """记下今天已经提醒过；写盘失败不影响本轮对话，最多下次再提醒。"""
+        platform = self._notebook_platform(event)
+        if not platform:
+            return
+        try:
+            self._journal_reminder_state().mark(platform, day)
+        except OSError as exc:
+            logger.warning(LOG_PREFIX + f"记录日记提醒失败：{exc}")
 
     @staticmethod
     def _attach_temp_part(req: ProviderRequest, block: str, marker: str) -> None:
@@ -1087,16 +1208,13 @@ class MemoryPodPlugin(Star):
         """开头块用的日记引用：某作用域里文件名日期是这一天的日记。
 
         只认按日期命名的日记文件；type=journal 但没有日期文件名的旧文件
-        无法归到具体哪一天，不进今天/昨天的清单。文件名排序，同一天按时段
-        分篇的顺序稳定。
+        无法归到具体哪一天，不进今天/昨天的清单。一天一个文件后按文件名
+        排序就是日期顺序。
         """
         key = day.isoformat()
         return [
             f"{memstore.SCOPE_LABELS[scope]}/{header.file}"
-            for header in sorted(
-                headers,
-                key=lambda item: (journal.journal_order(item.file), item.file),
-            )
+            for header in sorted(headers, key=lambda item: item.file)
             if journal.is_journal(header.file, header.type)
             and journal.journal_date(header.file) == key
         ]
@@ -1127,11 +1245,17 @@ class MemoryPodPlugin(Star):
         """
         pin_key = self._pin_profile_key(event)
         now = time.time()
-        # 跨天后第一轮重建快照；时区与告示到期判断用的是同一个
-        today = expiry.local_date(now, self.expiry_timezone())
+        tz = self.expiry_timezone()
+        # 跨天或跨过日界后第一轮重建快照：留言板告示按日历日期判断到期，
+        # 日记的今天/昨天与日记提醒按日界算（PLAN 3.13.5）
+        today = expiry.local_date(now, tz)
+        journal_today = journal.journal_day(
+            now, self.journal_day_start_hour(), tz
+        )
         if (
             rt.index_loaded
             and rt.index_day == today
+            and rt.index_journal_day == journal_today
             and rt.index_pin_key == pin_key
         ):
             if record_usage:
@@ -1180,24 +1304,18 @@ class MemoryPodPlugin(Star):
             current_session,
             now,
         )
-        # 今天与昨天的日记文件名（PLAN 3.13.5）：跨零点后她知道该去读哪一篇。
-        # 只进私聊开头块——3.13.1 规定这一轮范围只有私聊，群聊行为保持现状；
-        # 日记仍然不参与召回，这里只列文件名、不带正文。
+        # 今天与昨天的日记文件名（PLAN 3.13.5）：跨日界后她知道该去读哪一篇。
+        # 日记只写在小本本，这里也只列小本本的日记；只进私聊开头块——
+        # 3.13.1 规定这一轮范围只有私聊，群聊行为保持现状。
         journal_files = ""
         if self._is_private_event(event):
-            yesterday = today - timedelta(days=1)
+            yesterday = journal_today - timedelta(days=1)
             journal_files = injection.journal_files_text(
                 self._journal_refs(
-                    memstore.SCOPE_NOTEBOOK, notebook_headers, today
-                )
-                + self._journal_refs(
-                    memstore.SCOPE_WHISPER, whisper_headers, today
+                    memstore.SCOPE_NOTEBOOK, notebook_headers, journal_today
                 ),
                 self._journal_refs(
                     memstore.SCOPE_NOTEBOOK, notebook_headers, yesterday
-                )
-                + self._journal_refs(
-                    memstore.SCOPE_WHISPER, whisper_headers, yesterday
                 ),
             )
         profiles: list[injection.MemoryView] = []
@@ -1218,6 +1336,7 @@ class MemoryPodPlugin(Star):
         )
         rt.index_loaded = True
         rt.index_day = today
+        rt.index_journal_day = journal_today
         rt.index_pin_key = pin_key
         rt.index_pinned = pinned
         if contexts is not None:
@@ -2360,6 +2479,26 @@ class MemoryPodPlugin(Star):
             return "记忆功能已在插件配置中停用。"
         return ""
 
+    @staticmethod
+    def _journal_scope_refusal(scope: str, file: str, mem_type: str = "") -> str:
+        """日记写到小本本以外的作用域时的统一回执（PLAN 3.13.5）。
+
+        ``file=journal``、``type=journal``、按日期命名的日记文件都算日记；
+        悄悄话、留言板与群聊的悄悄话一律拒绝，回执说明可以记成悄悄话笔记。
+        """
+        if scope == memstore.SCOPE_NOTEBOOK:
+            return ""
+        raw = (file or "").strip().lstrip("/")
+        if raw.lower() == writer.JOURNAL_TARGET:
+            return writer.JOURNAL_SCOPE_RECEIPT
+        name = writer.normalize_file(raw) if raw else ""
+        if (
+            (mem_type or "").strip().lower() == journal.JOURNAL_TYPE
+            or journal.is_journal_name(name)
+        ):
+            return writer.JOURNAL_SCOPE_RECEIPT
+        return ""
+
     async def _whisper_write_refusal(
         self, event: AstrMessageEvent, scope: str, file: str
     ) -> str:
@@ -2368,7 +2507,8 @@ class MemoryPodPlugin(Star):
         只管 scope=whisper：小本本、留言板和写进小本本的日记不受悄悄话授权
         影响（PLAN 3.13.3 只要求拒绝写悄悄话）。管理员也不例外。拒绝也要进
         审计：只记哪个文件、谁、为什么，不碰正文，也不留历史或回收站。
-        「file=journal」同样走这里——日记写进悄悄话也是写悄悄话。
+        日记写到悄悄话在工具入口就按"只写小本本"拒绝（PLAN 3.13.5），
+        不会走到这里。
         """
         if scope != memstore.SCOPE_WHISPER:
             return ""
@@ -2467,14 +2607,10 @@ class MemoryPodPlugin(Star):
             self.invalidate_scope(scope)
             return
         if any(journal.is_journal_name(name) for name in (files or [])):
-            # 小本本日记所有会话可见，作废全部快照；悄悄话日记只影响本会话。
+            # 日记只写在小本本；文件名出现在开头块"今天/昨天"段里，
+            # 写完整重建快照，已有会话的那一行才不会一直是旧的。
             if scope == memstore.SCOPE_NOTEBOOK:
                 self.invalidate_scope(scope)
-                return
-            if scope == memstore.SCOPE_WHISPER:
-                umo = str(getattr(event, "unified_msg_origin", "") or "")
-                if umo:
-                    self._invalidate_index_cache(umo)
                 return
         if refresh_all:
             if scope == memstore.SCOPE_NOTEBOOK:
@@ -2618,17 +2754,15 @@ class MemoryPodPlugin(Star):
         content: str = "",
         expires: str = "",
     ) -> str:
-        """新建记忆文件，或整篇重写已有文件。
-
-        整篇重写前必须先 memory_read 最新版本。
+        """新建记忆文件，或整篇重写已有文件；重写前先 memory_read 最新版本。
 
         Args:
             scope(string): 作用域：board、notebook 或 whisper
             file(string): 文件名，可省略 .md
-            type(string): 类型：person、agreement、note、journal（日记用 memory_edit 追加）；留言板不填
+            type(string): 类型 person/agreement/note（日记用 memory_edit）；留言板不填
             description(string): 一句话摘要，说明何时该读全文
             content(string): 完整正文，不含 frontmatter
-            expires(string): 可选到期日 YYYY-MM-DD，只对留言板生效
+            expires(string): 可选到期日 YYYY-MM-DD，只限留言板
         """
         disabled = self._tool_disabled()
         if disabled:
@@ -2637,6 +2771,9 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
+        refused_journal = self._journal_scope_refusal(scope, raw_file, type)
+        if refused_journal:
+            return refused_journal
         denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
             return denied
@@ -2744,18 +2881,16 @@ class MemoryPodPlugin(Star):
         new_text: str = "",
         description: str = "",
     ) -> str:
-        """局部修改已有记忆：精确替换、追加，或替换某个小节的正文。
-
-        replace 的 old_text 必须恰好出现一次；append 追加到末尾或指定
-        小节末尾；section 替换指定小节正文。file=journal 表示当前这篇
-        日记（只能追加）。
+        """局部修改已有记忆：replace 精确替换、append 追加、section 替换小节正文。
+        replace 的 old_text 须恰好出现一次；append 可指定小节。日记用
+        scope=notebook、file=journal（只追加）。
 
         Args:
             scope(string): 作用域：board、notebook 或 whisper
-            file(string): 文件名，可省略 .md；填 journal 表示当前这篇日记
-            mode(string): replace / append / section，默认 append
-            old_text(string): replace 的原文；append 的小节标题（可空）；section 的小节标题（必填）
-            new_text(string): 新内容；append 与日记是追加的正文
+            file(string): 文件名，可省略 .md；日记填 journal（仅小本本）
+            mode(string): replace、append 或 section，默认 append
+            old_text(string): replace 的原文；section 的小节标题（必填）；append 的标题可空
+            new_text(string): 新内容；append 与日记为追加正文
             description(string): 可选，同时更新一句话摘要
         """
         disabled = self._tool_disabled()
@@ -2765,6 +2900,9 @@ class MemoryPodPlugin(Star):
         if store is None:
             return refused
         raw_file = (file or "").strip()
+        refused_journal = self._journal_scope_refusal(scope, raw_file)
+        if refused_journal:
+            return refused_journal
         denied = await self._whisper_write_refusal(event, scope, raw_file)
         if denied:
             return denied
@@ -2800,6 +2938,7 @@ class MemoryPodPlugin(Star):
             actor=self._event_actor(event),
             source=sender_id,
             tz=self.expiry_timezone(),
+            day_start_hour=self.journal_day_start_hour(),
             origin_record=self._origin_for(event),
             audit=await self._audit_context(event),
         )
@@ -2924,8 +3063,8 @@ class MemoryPodPlugin(Star):
     ) -> str:
         """更新心情与近况，所有私聊共用，只在私聊生效。
 
-        心情覆盖旧的，只写自己的感受，不写人名、经过或原话，别的私聊
-        看得到；近况最多 5 条，超出挤掉最旧的，可按序号删。
+        心情覆盖旧的，只写自己的感受，不写人名、经过或原话；近况最多
+        5 条，超出挤掉最旧的，可按序号删。
 
         Args:
             mood(string): 新心情；留空不改

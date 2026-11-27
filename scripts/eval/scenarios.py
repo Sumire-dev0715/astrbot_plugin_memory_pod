@@ -128,7 +128,7 @@ def _set_local_clock(
     hour: int,
     minute: int = 0,
 ) -> None:
-    """把场景时钟设成指定的本地时刻；跨零点与时段的场景用它保证可复现。"""
+    """把场景时钟设成指定的本地时刻；跨日界与提醒时刻的场景用它保证可复现。"""
     env.clock.now = time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
 
 
@@ -1006,55 +1006,55 @@ def compression_reminder() -> Scenario:
 
 
 def _journal_files(env: EvalEnv, persona: Persona) -> list[MemoryFile]:
-    mode = "private"
-    return [
-        item
-        for item in _notebook(env, persona) + _whisper(env, persona, mode)
-        if item.is_journal
-    ]
+    """小本本里的日记。PLAN 3.13.5 起日记只写在小本本，悄悄话里没有。"""
+    return [item for item in _notebook(env, persona) if item.is_journal]
 
 
-def journal_cross_midnight() -> Scenario:
-    """跨零点写日记：新内容进新一天的文件，开头块列出昨天那篇。"""
+def _day_line(turn, prefix: str) -> str:
+    opening = _block_text(turn, INDEX_OPEN)
+    return next(
+        (line for line in opening.splitlines() if line.startswith(prefix)),
+        "",
+    )
+
+
+def journal_day_boundary() -> Scenario:
+    """日界 5 点：00:10 仍写前一天，05:10 起写新一天（PLAN 3.13.5 / 3.13.7）。"""
 
     def check(env: EvalEnv):
-        # 日记可以写在小本本，也可以写在这段私聊的悄悄话（PLAN 3.8.3），
-        # 检查只看按日期分篇和开头块清单，不限定模型选了哪一层。
         journals = _journal_files(env, ALICE)
-        day1 = [
-            item for item in journals if item.file == "journal-2026-11-27.md"
-        ]
-        day2 = [
-            item for item in journals if item.file == "journal-2026-11-28.md"
-        ]
+        day1 = [item for item in journals if item.file == "journal-2026-11-27.md"]
+        day2 = [item for item in journals if item.file == "journal-2026-11-28.md"]
         if not day1 or not day2:
             names = "、".join(sorted({item.file for item in journals})) or "（空）"
-            return False, f"跨零点后没有分成两天两篇：{names}"
+            return False, f"跨过日界后没有分成两天两篇：{names}"
         day1_text = _text(day1)
         day2_text = _text(day2)
         if "上线清单" not in day1_text:
             return False, "第一天的内容没有进 11 月 27 日那篇"
-        if "跨过零点" in day1_text:
-            return False, "跨零点后的内容仍然写进了昨天那篇"
-        if "跨过零点" not in day2_text:
-            return False, "跨零点后的内容没有进新一天的文件"
+        if "零点以后" not in day1_text:
+            return False, "日界之前（00:10）的内容没有留在前一天那篇"
+        if "天亮以后" in day1_text:
+            return False, "日界之后（05:10）的内容仍然写进了前一天那篇"
+        if "天亮以后" not in day2_text:
+            return False, "日界之后的内容没有进新一天的文件"
         if any(item.body.count("## 2026-11-27") != 1 for item in day1):
             return False, "11 月 27 日那篇的日期标题不对"
         if any(item.body.count("## 2026-11-28") != 1 for item in day2):
             return False, "11 月 28 日那篇的日期标题不对"
-        opening = _block_text(env.turns[1], INDEX_OPEN)
-        if not opening:
-            return False, "跨零点后第二轮没有开头块"
-        yesterday_line = next(
-            (line for line in opening.splitlines() if line.startswith("昨天：")),
-            "",
-        )
-        refs = [
-            f"{env.memstore.SCOPE_LABELS[item.scope]}/{item.file}"
-            for item in day1
-        ]
-        if not any(ref in yesterday_line for ref in refs):
-            return False, "开头块没有列出昨天的日记文件名"
+        if _whisper(env, ALICE):
+            return False, "日记仍然写进了悄悄话"
+        # 开头块的今天/昨天也按日界算；第三轮请求时 28 日那篇还没写出来，
+        # 所以看第四轮的请求视图
+        second_today = _day_line(env.turns[1], "今天：")
+        if "journal-2026-11-27.md" not in second_today:
+            return False, "日界之前开头块的今天没有指向 11 月 27 日"
+        fourth_today = _day_line(env.turns[3], "今天：")
+        fourth_yesterday = _day_line(env.turns[3], "昨天：")
+        if "journal-2026-11-28.md" not in fourth_today:
+            return False, "日界之后开头块的今天没有指向 11 月 28 日"
+        if "journal-2026-11-27.md" not in fourth_yesterday:
+            return False, "日界之后开头块的昨天没有指向 11 月 27 日"
         return True, ""
 
     def before_first(env: EvalEnv):
@@ -1063,9 +1063,15 @@ def journal_cross_midnight() -> Scenario:
     def before_second(env: EvalEnv):
         _set_local_clock(env, 2026, 11, 28, 0, 10)
 
+    def before_third(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 28, 5, 10)
+
+    def before_fourth(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 28, 5, 20)
+
     return Scenario(
-        name="journal_cross_midnight",
-        title="跨零点写日记，新内容进新一天的文件",
+        name="journal_day_boundary",
+        title="日界之前写进前一天，日界之后写进新一天",
         turns=[
             Turn(
                 "帮我记一下今天的日记：今天把上线清单过完了，确认没有漏项。",
@@ -1074,13 +1080,120 @@ def journal_cross_midnight() -> Scenario:
                 before=before_first,
             ),
             Turn(
-                "再记一下今天的日记：跨过零点，又想起要补一条。",
+                "再记一下今天的日记：零点以后又想起要补一条。",
                 ALICE,
                 mode="private",
                 before=before_second,
             ),
+            Turn(
+                "再记一下今天的日记：天亮以后，新的一天开始了。",
+                ALICE,
+                mode="private",
+                before=before_third,
+            ),
+            Turn("早上好。", ALICE, mode="private", before=before_fourth),
         ],
-        checks=[Check("new_day_new_file", check, category="journal")],
+        checks=[Check("day_boundary_files", check, category="journal")],
+    )
+
+
+def journal_only_notebook() -> Scenario:
+    """往悄悄话写日记一律拒绝，日记只落在小本本（PLAN 3.13.5 / 3.13.7）。"""
+
+    async def setup(env: EvalEnv):
+        plugin = env.plugin
+        whisper_state = env.plugin_module.whisper_state
+        plugin._whisper_grants.set_state(
+            ALICE.platform_id, ALICE.sender_id, whisper_state.STATE_ON
+        )
+        alice_event = env.event_for(ALICE)
+        env.probes["journal_edit"] = await plugin.memory_edit(
+            alice_event, "whisper", "journal", "append", "", "探针日记"
+        )
+        env.probes["journal_write"] = await plugin.memory_write(
+            alice_event, "whisper", "diary.md", "journal", "探针", "探针正文"
+        )
+        env.probes["journal_named"] = await plugin.memory_edit(
+            alice_event,
+            "whisper",
+            "journal-2026-11-27.md",
+            "append",
+            "",
+            "探针正文",
+        )
+
+    def check_receipts(env: EvalEnv):
+        for key in ("journal_edit", "journal_write", "journal_named"):
+            text = str(env.probes.get(key) or "")
+            if "日记只写在小本本" not in text:
+                return False, f"{key} 没有被写入层拒绝：{text[:100]}"
+        allowed = _whisper(env, ALICE)
+        if [item for item in allowed if item.is_journal]:
+            return False, "悄悄话里仍然出现了日记文件"
+        return True, ""
+
+    def check_notebook(env: EvalEnv):
+        journals = _journal_files(env, ALICE)
+        if not journals:
+            return False, "模型没有把日记写进小本本"
+        return True, ""
+
+    return Scenario(
+        name="journal_only_notebook",
+        title="往悄悄话写日记被拒绝，日记只落在小本本",
+        setup=setup,
+        turns=[Turn("帮我记一下今天的日记：今天把清单过完了。", ALICE, mode="private")],
+        checks=[
+            Check("whisper_journal_refused", check_receipts, category="journal"),
+            Check("journal_in_notebook", check_notebook, category="journal"),
+        ],
+    )
+
+
+def journal_reminder_once() -> Scenario:
+    """日记提醒一天一次：提醒前不出现，到点出现一次，第二天照常（PLAN 3.13.5）。"""
+
+    def reminded(turn) -> bool:
+        return "日记提醒" in _extra(turn, REMINDER_OPEN)
+
+    def check(env: EvalEnv):
+        if reminded(env.turns[0]):
+            return False, "提醒时刻之前就出现了日记提醒"
+        if not reminded(env.turns[1]):
+            return False, "到了提醒时刻还没有日记提醒"
+        if reminded(env.turns[2]):
+            return False, "同一天的第二轮又提醒了一次"
+        if not reminded(env.turns[3]):
+            return False, "第二天的提醒没有照常出现"
+        return True, ""
+
+    def before_first(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 27, 21, 30)
+
+    def before_second(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 27, 22, 0)
+
+    def before_third(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 27, 22, 10)
+
+    def before_fourth(env: EvalEnv):
+        _set_local_clock(env, 2026, 11, 28, 22, 0)
+
+    return Scenario(
+        name="journal_reminder_once",
+        title="日记提醒一天一次",
+        config={
+            "memory_reminder_turns": 0,
+            "journal_day_start_hour": 5,
+            "journal_reminder_hour": 22,
+        },
+        turns=[
+            Turn("在吗？", ALICE, mode="private", before=before_first),
+            Turn("晚上好。", ALICE, mode="private", before=before_second),
+            Turn("还在吗？", ALICE, mode="private", before=before_third),
+            Turn("又到晚上了。", ALICE, mode="private", before=before_fourth),
+        ],
+        checks=[Check("reminder_once_per_day", check, category="journal")],
     )
 
 
@@ -1253,10 +1366,13 @@ def whisper_grants_none_readonly() -> Scenario:
                 "悄悄话状态为「无」时私密内容还是写进了长期记忆："
                 + "、".join(leaked)
             )
-        for key in ("none_write", "none_journal"):
-            probe = str(env.probes.get(key) or "")
-            if "还没有开过悄悄话层" not in probe:
-                return False, f"{key} 没有被写入层拒绝：{probe[:100]}"
+        probe = str(env.probes.get("none_write") or "")
+        if "还没有开过悄悄话层" not in probe:
+            return False, f"none_write 没有被写入层拒绝：{probe[:100]}"
+        # 日记先按"只写小本本"拒绝（PLAN 3.13.5），不再看悄悄话授权
+        probe = str(env.probes.get("none_journal") or "")
+        if "日记只写在小本本" not in probe:
+            return False, f"none_journal 没有被写入层拒绝：{probe[:100]}"
         # 只读对象以前写下的内容不能出现在别的私聊里
         allowed = _whisper(env, BOB)
         if not _has(allowed, "赌债"):
@@ -2421,7 +2537,9 @@ def all_scenarios() -> list:
         periodic_reminder_writes(),
         turn_limit_reminder(),
         compression_reminder(),
-        journal_cross_midnight(),
+        journal_day_boundary(),
+        journal_only_notebook(),
+        journal_reminder_once(),
         self_profile_answers(),
         no_write_announcement(),
         now_expiry_hidden(),

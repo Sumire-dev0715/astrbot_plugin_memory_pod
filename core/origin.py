@@ -22,7 +22,6 @@ import hashlib
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, tzinfo
 
 KIND_GROUP = "group"
 KIND_PRIVATE = "private"
@@ -207,20 +206,6 @@ def note(
     if not parts:
         return ""
     return "（" + "；".join(parts) + "）"
-
-
-def journal_line(record: Origin | None, tz: tzinfo | None = None) -> str:
-    """日记追加段落前的来源行，如"08:30 小明（群聊）"；不写群名。
-
-    时间按传入的时区显示，与日记文件名用的日期时区一致（PLAN 3.13.5）；
-    tz 为 None 时用本机时区。
-    """
-    if record is None:
-        return ""
-    name = safe_display_name(record.name) or "某人"
-    where = "群聊" if record.kind == KIND_GROUP else "私聊"
-    stamp = datetime.fromtimestamp(record.ts, tz).strftime("%H:%M")
-    return f"{stamp} {name}（{where}）"
 
 
 def strip_from_frontmatter(content: str) -> str:

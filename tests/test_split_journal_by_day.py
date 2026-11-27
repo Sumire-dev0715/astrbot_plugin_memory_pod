@@ -23,7 +23,7 @@ def seed(tmp_path, files, scope="notebook", platform="Bot-A"):
         content = pkg_memstore.compose_memory(
             name[: -len(".md")], f"{name} 的流水", "journal", body
         )
-        report = run(store.write(name, content))
+        report = run(store.write(name, content, enforce_limits=False))
         assert report.ok, report.message
         # 写入会自动补 created/updated，比较时以落盘后的原文为准
         originals[name] = run(store.read(name))
@@ -241,6 +241,43 @@ def test_legacy_same_day_numbered_files_are_merged(tmp_path):
     assert "journal-2026-11-02-2.md" in trash
 
 
+def test_legacy_same_day_period_files_are_merged(tmp_path):
+    """dev.1 到 dev.3 留下的时段分篇也合并回 journal-<日期>.md。"""
+    store, _originals = seed(
+        tmp_path,
+        {
+            "journal-2026-11-01.md": "## 2026-11-01\n\n早上的正文。",
+            "journal-2026-11-01-morning.md": "## 2026-11-01\n\n上午的正文。",
+            "journal-2026-11-01-night-2.md": "## 2026-11-01\n\n夜里补的正文。",
+        },
+    )
+    code = split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    )
+    assert code == 0
+    files = store.list_files()
+    assert "journal-2026-11-01.md" in files
+    assert not [name for name in files if name.startswith("journal-2026-11-01-")]
+    merged = run(store.read("journal-2026-11-01.md"))
+    for text in ("早上的正文。", "上午的正文。", "夜里补的正文。"):
+        assert text in merged
+    trash = [item.file for item in store.trash_entries()]
+    assert "journal-2026-11-01-morning.md" in trash
+    assert "journal-2026-11-01-night-2.md" in trash
+
+
+def test_split_output_has_no_period_suffix(tmp_path):
+    body = "## 2026-11-01\n\n第一天。\n\n## 2026-11-02\n\n第二天。"
+    store, _originals = seed(tmp_path, {"journal-2026-11-01.md": body})
+    assert split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    ) == 0
+    assert sorted(store.list_files()) == [
+        "journal-2026-11-01.md",
+        "journal-2026-11-02.md",
+    ]
+
+
 def test_code_block_date_heading_is_not_split(tmp_path):
     """代码块里的日期行不是分界，脚本不会把围栏劈到两个文件。"""
     body = (
@@ -335,3 +372,16 @@ def test_stale_pending_file_is_discarded_when_source_still_exists(tmp_path):
 
     assert pending not in store.list_files()
     assert "第二天的事。" in run(store.read("journal-2026-11-02.md"))
+
+
+def test_migration_script_is_not_limited_by_journal_size(tmp_path):
+    """一次性迁移脚本不受 3000 字上限限制（PLAN 3.13.5）。"""
+    big = "字" * 3200
+    body = f"## 2026-11-01\n\n{big}\n\n## 2026-11-02\n\n第二天。"
+    store, _originals = seed(tmp_path, {"journal-2026-11-01.md": body})
+    assert split_journal_by_day.main(
+        ["--data-dir", str(tmp_path), "--apply"]
+    ) == 0
+    day1 = pkg_memstore.parse_memory(run(store.read("journal-2026-11-01.md"))).body
+    assert len(day1) > 3000
+    assert big in day1

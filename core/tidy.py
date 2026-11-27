@@ -1035,6 +1035,7 @@ async def propose(
             batch_items,
             stamp,
             board=is_board,
+            allow_journal=store.layer == memstore.SCOPE_NOTEBOOK,
             catalog=catalog,
             dangling=dangling,
             long_files=long_files,
@@ -1058,6 +1059,25 @@ async def propose(
             )
             error.batch_index = batch.index
             raise error
+        journal_ops = [
+            op for op in ops if journal.is_journal(op.file, op.type)
+        ]
+        if journal_ops:
+            # 日记只写在小本本、由她自己写（PLAN 3.13.5）：整理方案里
+            # 出现日记（包括在悄悄话里新建日记）一律跳过并说明。
+            names = sorted({op.file for op in journal_ops})
+            skipped.extend(name for name in names if name not in skipped)
+            notices.append(
+                {
+                    "kind": "journal",
+                    "batch": batch.index,
+                    "file": names[0],
+                    "message": (
+                        "日记只写在小本本，整理不会新建或改写日记，已跳过："
+                        + "、".join(names)
+                    ),
+                }
+            )
         ops = _split_journal_ops(ops, journal_files)
         # 模型只能改本批附了正文的文件；新建文件没有旧正文可覆盖，也允许。
         # 批外已有文件只在清单里出现名字和摘要，针对它们的写入/删除一律

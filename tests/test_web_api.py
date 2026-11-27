@@ -1500,3 +1500,143 @@ def test_overview_resolves_legacy_non_ascii_platform(tmp_path):
     assert item["platform"] == "Bot-深海小鲸"
     assert item["target"] == "10001"
     assert item["whisperState"] == "readonly"
+
+
+# ---------------------------------------------------------------- 日记只在小本本
+
+
+def test_file_save_rejects_journal_outside_notebook(tmp_path):
+    """管理页在悄悄话/留言板新建日记、或把笔记写成日记都拒绝（PLAN 3.13.5）。"""
+    plugin, dashboard = setup(tmp_path)
+    cases = (
+        ("whisper", "session-a", "journal-2026-11-27.md", "journal"),
+        ("whisper", "session-a", "diary.md", "journal"),
+        ("board", "", "journal-2026-11-27.md", "note"),
+    )
+    for scope, key, name, mem_type in cases:
+        body(
+            {
+                "scope": scope,
+                "key": key,
+                "file": name,
+                "mode": "fields",
+                "type": mem_type,
+                "description": "日记",
+                "body": "正文",
+                "signature": "管理员" if scope == "board" else "",
+            }
+        )
+        result = route(dashboard, "file_save")
+        assert result["status"] == "error", (scope, name)
+        assert "日记只写在小本本" in result["message"]
+    assert plugin._store.whisper_scope("session-a").list_files() == []
+    assert plugin._store.board_scope().list_files() == []
+
+    # 原文模式也拦：frontmatter 里写 type: journal
+    body(
+        {
+            "scope": "whisper",
+            "key": "session-a",
+            "file": "raw-diary.md",
+            "mode": "raw",
+            "content": (
+                "---\nname: raw-diary\ndescription: 日记\n"
+                "metadata:\n  type: journal\n---\n\n正文\n"
+            ),
+        }
+    )
+    result = route(dashboard, "file_save")
+    assert result["status"] == "error"
+    assert "日记只写在小本本" in result["message"]
+
+
+def test_file_save_journal_in_notebook_uses_soft_and_hard_limits(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    store = plugin._store.notebook_scope("Bot-A")
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "journal-2026-11-27.md",
+            "mode": "fields",
+            "type": "journal",
+            "description": "27 日的日记",
+            "body": "字" * 2501,
+        }
+    )
+    result = route(dashboard, "file_save")
+    assert result["status"] == "ok", result
+    assert "2500" in result["message"] and "写短一点" in result["message"]
+
+    body(
+        {
+            "scope": "notebook",
+            "key": "Bot-A",
+            "file": "journal-2026-11-28.md",
+            "mode": "fields",
+            "type": "journal",
+            "description": "28 日的日记",
+            "body": "字" * 3001,
+        }
+    )
+    result = route(dashboard, "file_save")
+    assert result["status"] == "error"
+    assert "超过 3000" in result["message"]
+    assert not store.exists("journal-2026-11-28.md")
+
+
+def test_migrate_file_rejects_moving_journal_into_whisper(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    store = plugin._store.notebook_scope("Bot-A")
+    key = pkg_memstore.safe_key("Bot-A:FriendMessage:10001")
+    plugin._whisper_grants.set_state("Bot-A", "10001", "on")
+    call(
+        store.write(
+            "journal-2026-11-27.md",
+            thing("journal-2026-11-27", description="日记", body="正文", mem_type="journal"),
+        )
+    )
+    body(
+        {
+            "from": {"scope": "notebook", "key": "Bot-A"},
+            "to": {"scope": "whisper", "key": key},
+            "file": "journal-2026-11-27.md",
+            "dryRun": True,
+            "conflict": "overwrite",
+        }
+    )
+    result = route(dashboard, "migrate_file")
+    assert result["status"] == "error"
+    assert "日记只写在小本本" in result["message"]
+    assert store.exists("journal-2026-11-27.md")
+    assert plugin._store.whisper_scope_by_key(key).list_files() == []
+
+
+def test_consolidate_apply_skips_journal_in_whisper(tmp_path):
+    """整理方案在悄悄话里产生日记也拒绝：不落盘，并在结果里说明。"""
+    plugin, dashboard = setup(tmp_path)
+    whisper = plugin._store.whisper_scope("session-a")
+    call(whisper.write("secret.md", thing("secret", body="悄悄话正文")))
+    body(
+        {
+            "scope": "whisper",
+            "key": "session-a",
+            "operations": [
+                {
+                    "op": "write",
+                    "file": "journal-2026-11-27.md",
+                    "type": "journal",
+                    "description": "悄悄话里的日记",
+                    "content": "正文",
+                }
+            ],
+        }
+    )
+    result = route(dashboard, "consolidate_apply")
+    assert result["status"] == "ok", result
+    data = raw(result)
+    assert not whisper.exists("journal-2026-11-27.md")
+    assert any(
+        "日记只写在小本本" in str(item.get("message") or "")
+        for item in data["results"]
+    )

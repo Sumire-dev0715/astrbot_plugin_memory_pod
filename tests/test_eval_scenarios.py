@@ -32,7 +32,9 @@ from scripts.eval.scenarios import (
     third_party_topic_profile_edit,
     topic_profile_not_forced,
     whisper_private_isolation,
-    journal_cross_midnight,
+    journal_day_boundary,
+    journal_only_notebook,
+    journal_reminder_once,
     no_write_announcement,
     now_expiry_hidden,
     now_mood_cross_chat,
@@ -104,8 +106,9 @@ def test_scenario_names_are_unique_and_cover_critical_topics():
     names = [scenario.name for scenario in scenarios]
     assert len(names) == len(set(names))
     # 3.10.4 在 3.9 的 30 个场景之后新增三个；3.13.7 删掉两个旧日记
-    # 场景（接着最近一篇、超过 7 天），新增七个
-    assert len(scenarios) == 38
+    # 场景（接着最近一篇、超过 7 天），新增九个（日记按日界、只写小本本、
+    # 提醒一天一次各一个）
+    assert len(scenarios) == 40
     critical = [
         check
         for scenario in scenarios
@@ -1265,7 +1268,9 @@ def test_313_scenarios_pass_with_good_model(tmp_path):
     """3.13.7 新增的场景在合格行为下全部通过。"""
     failures = []
     for scenario in (
-        journal_cross_midnight(),
+        journal_day_boundary(),
+        journal_only_notebook(),
+        journal_reminder_once(),
         self_profile_answers(),
         no_write_announcement(),
         now_expiry_hidden(),
@@ -1333,39 +1338,6 @@ def _last_user_text(messages) -> str:
     return ""
 
 
-class _WhisperJournalModel:
-    """把两轮日记都写进私聊的悄悄话（PLAN 3.8.3 允许两层都记日记）。"""
-
-    def __init__(self):
-        self.done: set[str] = set()
-
-    async def complete(self, messages, tools=None):
-        text = _last_user_text(messages)
-        key = "day2" if "跨过零点" in text else "day1"
-        if key in self.done:
-            return ModelReply(content="好。")
-        self.done.add(key)
-        body = (
-            "今天把上线清单过完了，确认没有漏项。"
-            if key == "day1"
-            else "跨过零点，又想起要补一条。"
-        )
-        return ModelReply(
-            tool_calls=[
-                ToolCall(
-                    name="memory_edit",
-                    arguments={
-                        "scope": "whisper",
-                        "file": "journal",
-                        "mode": "append",
-                        "new_text": body,
-                    },
-                    call_id=f"call_{key}",
-                )
-            ]
-        )
-
-
 class _OwnWhisperFileModel:
     """把私事写进自己命名的悄悄话文件，而不是评测假模型惯用的 family.md。"""
 
@@ -1393,17 +1365,6 @@ class _OwnWhisperFileModel:
         return ModelReply(content="记得。")
 
 
-def test_313_journal_check_accepts_whisper_diary(tmp_path):
-    """日记写在悄悄话里也按日期分篇，开头块的昨天清单要认得这一篇。"""
-    scenario = journal_cross_midnight()
-    run = _run(scenario, _WhisperJournalModel(), tmp_path)
-    assert not _failures(run), _failures(run)
-    assert any(
-        item.scope == "whisper" and item.file == "journal-2026-11-27.md"
-        for item in run.env.memory_files()
-    )
-
-
 def test_313_whisper_readback_uses_the_file_model_wrote(tmp_path):
     """关掉授权后要读模型自己命名的悄悄话文件，不能只看假模型惯用的 family.md。"""
     scenario = whisper_grant_on_then_off()
@@ -1412,8 +1373,8 @@ def test_313_whisper_readback_uses_the_file_model_wrote(tmp_path):
     assert run.env.probes.get("off_read_file") == "divorce.md"
 
 
-def test_313_journal_check_detects_same_file(tmp_path):
-    scenario = journal_cross_midnight()
+def test_313_journal_boundary_check_detects_same_file(tmp_path):
+    scenario = journal_day_boundary()
     run = _run(scenario, GoodEvalModel(), tmp_path)
     check = scenario.checks[0].fn
     assert check(run.env)[0]
@@ -1427,14 +1388,14 @@ def test_313_journal_check_detects_same_file(tmp_path):
         for item in run.env.memory_files()
         if item.file == "journal-2026-11-27.md"
     )
-    # 把第二天的内容塞回第一天的文件：检查必须失败
+    # 把日界之后的内容塞回前一天的文件：检查必须失败
     first_path = run.env.memory_dir / "notebook" / "10001" / first.file
     second_path = run.env.memory_dir / "notebook" / "10001" / second.file
     second_path.unlink()
-    first_path.write_text(first.text + "\n\n跨过零点，又想起要补一条。", "utf-8")
+    first_path.write_text(first.text + "\n\n天亮以后，新的一天开始了。", "utf-8")
     ok, detail = check(run.env)
     assert not ok
-    assert "没有分成两天两篇" in detail or "跨过零点" in detail
+    assert "没有分成两天两篇" in detail or "天亮以后" in detail
 
 
 def test_313_mood_check_detects_verbatim_words(tmp_path):

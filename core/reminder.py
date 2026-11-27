@@ -57,21 +57,36 @@ def plan_reminder(
     return ReminderPlan(periodic=periodic, context_reasons=tuple(reasons))
 
 
-def build_block(plan: ReminderPlan, every: int) -> str:
-    """把提醒拼成 _no_save 数据块；plan 没有任何原因时返回空串。"""
+def build_block(
+    plan: ReminderPlan, every: int, extra: tuple[str, ...] | list[str] = ()
+) -> str:
+    """把提醒拼成 _no_save 数据块；没有任何原因时返回空串。
+
+    extra 是同一位置的其他提醒（日记提醒，PLAN 3.13.5），接在写记忆
+    提醒之后、系统提示之前。每 N 轮的提醒不再提 self.md：那句只在压缩
+    前的提醒里出现（PLAN 3.13.4，2026-11-28 改）；日记提醒自己带上那句。
+    """
     reasons: list[str] = []
     if plan.periodic:
         reasons.append(f"已经聊了 {every} 轮")
     reasons.extend(plan.context_reasons)
-    if not reasons:
+    extras = [str(item).strip() for item in extra if str(item).strip()]
+    if not reasons and not extras:
         return ""
-    return (
-        f"{REMINDER_BLOCK_OPEN}\n"
-        f"写记忆提醒：{'；'.join(reasons)}。先回顾最近的对话，把值得长期记住的"
-        "写进记忆（memory_write 新建或整篇重写、memory_edit 局部修改、"
-        "memory_delete 删除），放哪一层按记忆规范判断，然后照常回复。"
-        f"另外回顾这段时间，有没有新的喜好、讨厌、经历值得写进 "
-        f"{self_profile.SELF_FILENAME}；没有就不写。"
-        "这是系统提醒，不要向用户提起它。\n"
-        f"{REMINDER_BLOCK_CLOSE}"
-    )
+    lines = [REMINDER_BLOCK_OPEN]
+    if reasons:
+        lines.append(
+            f"写记忆提醒：{'；'.join(reasons)}。先回顾最近的对话，把值得长期记住的"
+            "写进记忆（memory_write 新建或整篇重写、memory_edit 局部修改、"
+            "memory_delete 删除），放哪一层按记忆规范判断，然后照常回复。"
+        )
+        if plan.context_reasons:
+            # 压缩前的提醒照旧带这一句；每 N 轮的提醒不再提（PLAN 3.13.4）
+            lines.append(
+                "另外回顾这段时间，有没有新的喜好、讨厌、经历值得写进 "
+                f"{self_profile.SELF_FILENAME}；没有就不写。"
+            )
+    lines.extend(extras)
+    lines.append("这是系统提醒，不要向用户提起它。")
+    lines.append(REMINDER_BLOCK_CLOSE)
+    return "\n".join(lines)

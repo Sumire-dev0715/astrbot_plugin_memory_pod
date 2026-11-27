@@ -479,3 +479,47 @@ def test_valid_person_merge_still_deletes_source(tmp_path):
     assert all(item["ok"] for item in results)
     assert "他会下棋" in run(store.read("user-123-games.md"))
     assert run(store.read("a.md")) is None
+
+
+def test_consolidate_ignores_journal_entries_in_payload():
+    """页面回传的方案里出现日记条目时也不落盘（PLAN 3.13.5）。"""
+    raw = [
+        {"op": "write", "file": "journal-2026-11-27.md", "type": "journal",
+         "description": "日记", "content": "正文"},
+        {"op": "write", "file": "note.md", "type": "note",
+         "description": "笔记", "content": "正文"},
+    ]
+    kept, dropped = consolidate.without_journals(raw)
+    assert dropped == ["journal-2026-11-27.md"]
+    assert [item["file"] for item in kept] == ["note.md"]
+    ops = consolidate.operations_from_payload(raw, {"note.md"})
+    assert [op.file for op in ops] == ["note.md"]
+
+
+def test_consolidate_prompt_hides_journal_outside_notebook():
+    prompt, _ = consolidate.build_prompt(
+        "悄悄话", [], allow_journal=False
+    )
+    assert "type 只能是 person、agreement、note 之一" in prompt
+    prompt, _ = consolidate.build_prompt("小本本", [], allow_journal=True)
+    assert "type 只能是 person、agreement、note、journal 之一" in prompt
+
+
+def test_propose_whisper_journal_is_reported_and_dropped(tmp_path):
+    from support import pkg_memstore
+
+    store = pkg_memstore.MemoryStore(tmp_path / "memories").whisper_scope("s")
+    run(store.write("secret.md", thing("secret", body="内容")))
+    plan = [
+        {"op": "write", "file": "journal-2026-11-27.md", "type": "journal",
+         "description": "日记", "content": "正文"},
+    ]
+    proposal = run(
+        pkg_tidy.propose(
+            store, "悄悄话", replies("<operations>" + json.dumps(plan) + "</operations>")
+        )
+    )
+    assert proposal.operations == []
+    assert "journal-2026-11-27.md" in proposal.skipped
+    assert any("日记只写在小本本" in item.get("message", "") for item in proposal.notices)
+    assert not store.exists("journal-2026-11-27.md")

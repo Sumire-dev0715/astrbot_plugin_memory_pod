@@ -153,7 +153,33 @@ def test_journal_target_only_append():
         sender="123",
         admin=True,
     )
-    assert not ops and "留言板不记日记" in skipped[0]
+    assert not ops and "日记只写在小本本" in skipped[0]
+
+    # 悄悄话（包括群聊）与留言板一样拒绝日记，回执指向小本本与笔记
+    ops, skipped = validate(
+        [{"op": "edit", "scope": "whisper", "file": "journal",
+          "mode": "append", "content": "私密流水"}],
+        sender="123",
+        admin=False,
+    )
+    assert not ops and "日记只写在小本本" in skipped[0]
+    assert "笔记" in skipped[0] and "没开就不记" in skipped[0]
+
+    ops, skipped = validate(
+        [{"op": "write", "scope": "whisper", "file": "diary.md",
+          "type": "journal", "description": "x", "content": "y"}],
+        sender="123",
+        admin=False,
+    )
+    assert not ops and "日记只写在小本本" in skipped[0]
+
+    ops, skipped = validate(
+        [{"op": "edit", "scope": "whisper", "file": "journal-2026-11-27.md",
+          "mode": "append", "new": "正文"}],
+        sender="123",
+        admin=False,
+    )
+    assert not ops and "日记只写在小本本" in skipped[0]
 
     # write / delete 不能用 journal 占位名，避免造出名叫 journal.md 的普通文件
     for raw in (

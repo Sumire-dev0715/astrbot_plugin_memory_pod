@@ -10,7 +10,7 @@ from support import (
     import_core,
     main,
     make_plugin,
-    pkg_expiry,
+    pkg_journal,
     pkg_memstore,
     pkg_prompts,
     run,
@@ -203,20 +203,13 @@ def test_group_keeps_journal_whisper_status_and_mood_out(tmp_path):
     plugin = make_plugin(tmp_path)
     group = group_event()
     write_self(plugin, "我的群聊设定。")
-    today = pkg_expiry.local_date(time.time(), plugin.expiry_timezone()).isoformat()
+    today = pkg_journal.journal_day(
+        time.time(), plugin.journal_day_start_hour(), plugin.expiry_timezone()
+    ).isoformat()
     run(
         notebook(plugin).write(
             f"journal-{today}.md",
             thing(f"journal-{today}", body="今天的日记"),
-        )
-    )
-    whisper = plugin._store.whisper_scope(
-        pkg_memstore.safe_key(group.unified_msg_origin)
-    )
-    run(
-        whisper.write(
-            f"journal-{today}.md",
-            thing(f"journal-{today}", body="群里的日记"),
         )
     )
 

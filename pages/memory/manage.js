@@ -552,6 +552,13 @@
     return existing.has(op.file) ? "rewrite" : "create";
   }
 
+  /** 整理方案里的日记条目：日记只写在小本本，整理不新建、不改写（PLAN 3.13.5） */
+  function journalOps(ops) {
+    return (ops || []).filter(function (op) {
+      return MP.memory.isJournalFile(op.file) || MP.memory.isJournalType(op.type);
+    });
+  }
+
   function countOps(ops, existing) {
     const counts = { create: 0, rewrite: 0, delete: 0, fix: 0 };
     ops.forEach(function (op) {
@@ -986,6 +993,10 @@
       if (!ops.length) {
         return;
       }
+      if (journalOps(ops).length) {
+        ui.toast(t("journalTidyBlocked"), "error");
+        return;
+      }
       if (!(await confirmApply(countOps(ops, st.review.existing), label))) {
         return;
       }
@@ -1308,6 +1319,10 @@
     async function apply() {
       const counts = { create: 0, rewrite: 0, delete: 0, fix: 0 };
       const work = st.groups.filter(function (g) { return g.review && g.review.size(); });
+      if (work.some(function (g) { return journalOps(g.review.chosen()).length; })) {
+        ui.toast(t("journalTidyBlocked"), "error");
+        return;
+      }
       work.forEach(function (g) {
         const c = countOps(g.review.chosen(), g.review.existing);
         counts.create += c.create;

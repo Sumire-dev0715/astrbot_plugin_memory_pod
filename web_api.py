@@ -40,6 +40,7 @@ from .core import (
     expiry,
     history,
     insights,
+    journal,
     memstore,
     origin,
     registry,
@@ -47,6 +48,7 @@ from .core import (
     tidy,
     transfer,
     whisper_state,
+    writer,
 )
 
 if TYPE_CHECKING:
@@ -916,6 +918,12 @@ class MemoryDashboard:
                 raise ApiError(problem)
         if not content.strip():
             raise ApiError("内容不能为空")
+        # 日记只写在小本本（PLAN 3.13.5）：表单与原文两种模式都拦，
+        # 悄悄话、留言板里新建或改写成日记一律拒绝。
+        if scope != SCOPE_NOTEBOOK and journal.is_journal(
+            name, memstore.parse_memory(content).type
+        ):
+            raise ApiError(writer.JOURNAL_SCOPE_RECEIPT)
         # 留言板每条告示都必须带署名（PLAN 3.8.3）
         if scope == SCOPE_BOARD:
             if not signature:
@@ -1540,6 +1548,9 @@ class MemoryDashboard:
         body = await _body()
         scope, key, store = self._scope_from_body(body)
         raw_ops = body.get("operations")
+        # 日记只写在小本本，整理也不新建/改写日记（PLAN 3.13.5）：
+        # 页面回传的方案里出现日记时先摘掉，再按普通规则校验与报告。
+        raw_ops, journal_files = consolidate.without_journals(raw_ops)
         existing = set(await asyncio.to_thread(store.list_files))
         # 到期日只属于留言板；整理其他作用域时忽略方案里的 expires
         ops = consolidate.operations_from_payload(
@@ -1549,7 +1560,7 @@ class MemoryDashboard:
             board=scope == SCOPE_BOARD,
         )
         requested = consolidate.requested_files(raw_ops)
-        if not ops and not requested:
+        if not ops and not requested and not journal_files:
             raise ApiError("没有可应用的操作")
         # 有写入没通过校验时，同方案的删除必须一起放弃：合并目标没落盘，
         # 再删源文件就会丢内容（与 core/tidy.propose 同一口径）。
@@ -1582,6 +1593,17 @@ class MemoryDashboard:
                 }
                 for file in sorted(requested - {op.file for op in ops})
             ]
+            skipped.extend(
+                {
+                    "op": "",
+                    "file": file,
+                    "ok": False,
+                    "message": (
+                        "日记只写在小本本，整理不会新建或改写日记，已跳过"
+                    ),
+                }
+                for file in sorted(set(journal_files))
+            )
             results = await tidy.apply(
                 store,
                 ops,

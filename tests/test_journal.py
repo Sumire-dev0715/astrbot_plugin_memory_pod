@@ -460,17 +460,21 @@ def test_chat_guidance_leaves_journal_rules_to_write_layer():
 def test_consolidate_prompt_and_store_know_journal():
     from core import memstore
 
-    assert memstore.JOURNAL_MAX_CHARS == 3000
+    assert journal.HARD_LIMIT == 3000
     assert "journal" in consolidate.CONSOLIDATE_PROMPT
-    assert "不要删除日记文件" in consolidate.CONSOLIDATE_PROMPT
+    assert "整理不新建、不改写、不删除日记" in consolidate.CONSOLIDATE_PROMPT
     assert "journal-<日期>.md" in consolidate.CONSOLIDATE_PROMPT
+    assert memstore.MEMORY_TYPES == ("person", "agreement", "note", "journal")
 
 
-def test_management_page_offers_journal_type():
+def test_management_page_offers_journal_type_only_in_notebook():
     page = Path(__file__).resolve().parent.parent / "pages" / "memory"
     expected = 'const TYPES = ["person", "agreement", "note", "journal"];'
     assert expected in (page / "memory.js").read_text("utf-8")
     assert expected in (page / "store.js").read_text("utf-8")
+    source = (page / "memory.js").read_text("utf-8")
+    # 悄悄话/留言板的类型下拉不列日记；小本本才列
+    assert "r.scope === \"notebook\" ? TYPES.slice()" in source
     i18n_js = (page / "i18n.js").read_text("utf-8")
     assert '"type_journal": "日记"' in i18n_js
     assert '"typeHint_journal":' in i18n_js
@@ -526,68 +530,106 @@ def test_block_span_allows_manual_line_after_summary():
     assert journal.block_span(lines, {e.name for e in entries}) == (1, 3)
 
 
-# ---------------------------------------------------------------- 按日分篇（PLAN 3.13.5）
+
+# ---------------------------------------------------------------- 日界与一天一篇（PLAN 3.13.5）
 
 
-def _at(hour: int, minute: int = 0) -> float:
-    return time.mktime((2026, 11, 27, hour, minute, 0, 0, 0, -1))
+def _at(year: int, month: int, day: int, hour: int, minute: int = 0) -> float:
+    return time.mktime((year, month, day, hour, minute, 0, 0, 0, -1))
 
 
-def test_period_of_boundaries():
-    assert journal.period_of(_at(0)) == "night"
-    assert journal.period_of(_at(5, 59)) == "night"
-    assert journal.period_of(_at(6)) == "morning"
-    assert journal.period_of(_at(11, 59)) == "morning"
-    assert journal.period_of(_at(12)) == "afternoon"
-    assert journal.period_of(_at(17, 59)) == "afternoon"
-    assert journal.period_of(_at(18)) == "evening"
-    assert journal.period_of(_at(23, 59)) == "evening"
+def test_journal_day_uses_day_start_boundary():
+    """默认日界 5 点：23:00、00:30、04:59 都算前一天，05:00 才算新一天。"""
+    cases = (
+        (_at(2026, 11, 27, 23, 0), "2026-11-27"),
+        (_at(2026, 11, 28, 0, 30), "2026-11-27"),
+        (_at(2026, 11, 28, 4, 59), "2026-11-27"),
+        (_at(2026, 11, 28, 5, 0), "2026-11-28"),
+    )
+    for moment, expected in cases:
+        assert journal.journal_day(moment, 5).isoformat() == expected
 
 
-def test_journal_name_accepts_period_and_serial():
+def test_journal_day_start_zero_is_plain_calendar_date():
+    assert journal.journal_day(_at(2026, 11, 28, 0, 30), 0).isoformat() == "2026-11-28"
+    assert journal.journal_day(_at(2026, 11, 28, 4, 59), 0).isoformat() == "2026-11-28"
+    assert journal.journal_day(_at(2026, 11, 28, 23, 59), 0).isoformat() == "2026-11-28"
+
+
+def test_journal_day_uses_configured_timezone():
+    from datetime import datetime, timedelta, timezone
+
+    tz = timezone(timedelta(hours=8))
+    moment = datetime(2026, 11, 27, 17, 30, tzinfo=timezone.utc).timestamp()
+    # UTC 17:30 = +8 的第二天 01:30，仍在日界 5 点之前
+    assert journal.journal_day(moment, 5, tz).isoformat() == "2026-11-27"
+
+
+def test_parse_hour_accepts_only_0_to_23_integers():
+    for raw, expected in (
+        (0, 0),
+        (23, 23),
+        ("5", 5),
+        (5, 5),
+    ):
+        assert journal.parse_hour(raw, 7) == (expected, True)
+    for raw in (-1, 24, 5.5, True, "abc", None, "  "):
+        assert journal.parse_hour(raw, 7) == (7, False)
+
+
+def test_reminder_due_follows_day_boundary_and_hour():
+    """日界 5、提醒 22：22:00 到第二天 05:00 之间算这一天的提醒时段。"""
+    assert not journal.reminder_due(_at(2026, 11, 27, 21, 59), 5, 22)
+    assert journal.reminder_due(_at(2026, 11, 27, 22, 0), 5, 22)
+    assert journal.reminder_due(_at(2026, 11, 28, 0, 30), 5, 22)
+    assert journal.reminder_due(_at(2026, 11, 28, 4, 59), 5, 22)
+    # 05:00 已经是新的一天，新一天的 22 点还没到
+    assert not journal.reminder_due(_at(2026, 11, 28, 5, 0), 5, 22)
+
+
+def test_reminder_time_wraps_when_hour_is_before_day_start():
+    """日界 5、提醒 0 点：提醒在第二天 0 点；日界 0 时就是当天 22 点。"""
+    day = journal.journal_day(_at(2026, 11, 27, 12, 0), 5)
+    moment = journal.reminder_time(day, 5, 0)
+    assert time.strftime("%Y-%m-%d %H:%M", time.localtime(moment)) == (
+        "2026-11-28 00:00"
+    )
+    moment = journal.reminder_time(day, 0, 22)
+    assert time.strftime("%Y-%m-%d %H:%M", time.localtime(moment)) == (
+        "2026-11-27 22:00"
+    )
+
+
+def test_journal_soft_and_hard_limits():
+    assert journal.SOFT_LIMIT == 2500 and journal.HARD_LIMIT == 3000
+    assert journal.hard_limit_problem("字" * 3000) == ""
+    problem = journal.hard_limit_problem("字" * 3001)
+    assert "超过 3000" in problem and "精简" in problem
+    assert journal.soft_limit_hint("字" * 2500) == ""
+    hint = journal.soft_limit_hint("字" * 2501)
+    assert "2500" in hint and "写短一点" in hint
+
+
+def test_reminder_lines_name_only_notebook_and_private_notes():
+    text = "\n".join(journal.reminder_lines())
+    assert "今天还没写日记" in text
+    assert "第一人称" in text and "不抄" in text
+    assert "别人的私事不写进日记" in text
+    assert "笔记" in text and "没开就不记" in text
+    assert "self.md" in text and "没有就不写" in text
+
+
+def test_is_journal_name_still_recognizes_legacy_suffixes():
+    """旧数据的时段/序号后缀仍按日记认出来，方便读取与一次性拆分。"""
     for name in (
         "journal-2026-11-27.md",
         "journal-2026-11-27-morning.md",
         "journal-2026-11-27-morning-2.md",
-        "journal-2026-11-27-night.md",
         "journal-2026-11-27-2.md",
     ):
         assert journal.is_journal_name(name)
         assert journal.journal_date(name) == "2026-11-27"
-    # 日期前缀仍然是日记；只是不认识的后缀不会排进当天的分篇顺序
-    assert journal.is_journal_name("journal-2026-11-27-sunset.md")
-    assert journal.journal_order("journal-2026-11-27-sunset.md")[0] == 0
     assert not journal.is_journal_name("journal-summary.md")
-
-
-def test_next_daily_name_uses_period_then_serial():
-    existing = {"journal-2026-11-27.md"}
-    assert (
-        journal.next_daily_name("2026-11-27", _at(9), existing=existing)
-        == "journal-2026-11-27-morning.md"
-    )
-    existing.add("journal-2026-11-27-morning.md")
-    assert (
-        journal.next_daily_name("2026-11-27", _at(10), existing=existing)
-        == "journal-2026-11-27-morning-2.md"
-    )
-    existing.add("journal-2026-11-27-morning-2.md")
-    assert (
-        journal.next_daily_name("2026-11-27", _at(11), existing=existing)
-        == "journal-2026-11-27-morning-3.md"
-    )
-    # 别的时段从自己的无序号文件开始
-    assert (
-        journal.next_daily_name("2026-11-27", _at(13), existing=existing)
-        == "journal-2026-11-27-afternoon.md"
-    )
-
-
-def test_next_daily_name_starts_with_unsuffixed_file():
-    assert (
-        journal.next_daily_name("2026-11-27", _at(3), existing=set())
-        == "journal-2026-11-27.md"
-    )
 
 
 def test_split_days_keeps_text_and_merges_repeated_dates():
@@ -611,10 +653,7 @@ def test_split_days_without_headings():
 
 def test_opening_block_lists_today_and_yesterday_journals():
     files = injection.journal_files_text(
-        [
-            "小本本/journal-2026-11-27.md",
-            "悄悄话/journal-2026-11-27-morning.md",
-        ],
+        ["小本本/journal-2026-11-27.md"],
         ["小本本/journal-2026-11-26.md"],
     )
     block = injection.build_opening_block(
@@ -622,10 +661,7 @@ def test_opening_block_lists_today_and_yesterday_journals():
     )
     assert block is not None
     assert "# 日记文件" in block
-    assert (
-        "今天：小本本/journal-2026-11-27.md、"
-        "悄悄话/journal-2026-11-27-morning.md"
-    ) in block
+    assert "今天：小本本/journal-2026-11-27.md" in block
     assert "昨天：小本本/journal-2026-11-26.md" in block
     assert injection.journal_files_text([], []) == ""
 
@@ -655,10 +691,3 @@ def test_split_days_accepts_non_padded_and_annotated_headings():
     # 标题行里的说明原样保留
     assert sections[0][1] == "## 2026-11-1 晴\n\n第一天。"
     assert journal.heading_dates(text) == ["2026-11-01", "2026-11-02"]
-
-
-def test_same_day_serial_distinguishes_legacy_and_period_files():
-    assert journal.same_day_serial("journal-2026-11-02.md") == 0
-    assert journal.same_day_serial("journal-2026-11-02-2.md") == 2
-    assert journal.same_day_serial("journal-2026-11-02-morning.md") is None
-    assert journal.same_day_serial("journal-2026-11-02-morning-2.md") is None

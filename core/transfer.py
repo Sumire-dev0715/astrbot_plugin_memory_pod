@@ -21,7 +21,7 @@ import asyncio
 import time
 from dataclasses import dataclass, field, replace
 
-from . import history
+from . import history, journal, memstore
 from .memstore import (
     CONFLICT_NEWER,
     CONFLICT_POLICIES,
@@ -430,6 +430,23 @@ class MemoryTransfer:
             index = ""
         if not entries:
             raise TransferError("来源没有可迁移的记忆")
+        if dst.scope != SCOPE_NOTEBOOK:
+            # 日记只写在小本本（PLAN 3.13.5）：管理页把日记移到悄悄话
+            # （或留言板）一律拒绝，预演也拒绝，不能等落盘才发现。
+            journals = [
+                entry.name
+                for entry in entries
+                if journal.is_journal(
+                    entry.name, memstore.parse_memory(entry.content).type
+                )
+            ]
+            if journals:
+                raise TransferError(
+                    "日记只写在小本本，不能移到"
+                    + ("留言板" if dst.scope == SCOPE_BOARD else "悄悄话")
+                    + "："
+                    + "、".join(sorted(journals))
+                )
         renames: list[dict[str, str]] = []
         if keep_both:
             entries = await asyncio.to_thread(

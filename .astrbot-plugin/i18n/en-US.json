@@ -24,6 +24,14 @@
         "description": "Remind the model to write memory every N turns",
         "hint": "Every this many turns the plugin reminds the model to review the conversation and write down what is worth keeping. Right before AstrBot truncates or compacts the context it reminds once more, regardless of this number. Set 0 to turn the per-turn reminder off."
       },
+      "journal_day_start_hour": {
+        "description": "Journal day start hour",
+        "hint": "Default 5: writing before 5 a.m. belongs to the previous day's journal, writing after 5 a.m. starts a new day. Set 0 to use plain calendar dates. The timezone follows AstrBot's configuration."
+      },
+      "journal_reminder_hour": {
+        "description": "Journal reminder hour",
+        "hint": "Default 22: on the first private message at or after this hour within the journal day, if today's journal has not been written yet, the model is reminded once. Each day is reminded at most once, restarts do not repeat it, and group chats are never reminded. Set 0 to remind right at the day start."
+      },
       "history_keep_days": {
         "description": "History retention (days)",
         "hint": "Before every overwrite or edit the old content is kept as a version for this many days. Each file always keeps its 10 most recent versions. Set 0 to keep them forever."
@@ -221,7 +229,7 @@
       "typeHint_person": "Someone's profile: how to address them, role, interests. The file name must be user-<platform ID>.md or user-<platform ID>-<topic>.md",
       "typeHint_agreement": "Agreements and requests to the bot. In the notebook only admins can write them, and they are never forgotten",
       "typeHint_note": "Everything else: things in progress, checklists, plans, material, things heard",
-      "typeHint_journal": "A daily log split by calendar date: no index line of its own, never auto-recalled",
+      "typeHint_journal": "Her own journal: what happened and how she felt that day, one file per day, only in the notebook; no index line of its own, never auto-recalled",
       "editorEmptyTitle": "Pick a memory",
       "editorEmptyHint": "Pick a memory on the left to view it, or create a new one.",
       "edit": "Edit",
@@ -349,6 +357,8 @@
       "moveNoMatch": "No matching targets.",
       "movePickHint": "Pick a target first.",
       "whisperAuthMoveBlocked": "That private chat's whisper is not On, so files cannot be moved there. Open it under Manage → Whisper access first.",
+      "journalOnlyNotebook": "Journals live in the notebook only; they cannot be moved to whisper or the notice board.",
+      "journalTidyBlocked": "The tidy plan contains journal files. Journals live in the notebook only and are never created or rewritten by tidy; deselect those entries first.",
       "moveNotebookConsequence": "After the move, every group chat and private chat of this bot ({platform}) can read this content.",
       "moveWhisperConsequence": "After the move, only this conversation can read this content.",
       "moveConfirmTitle": "Move {file}?",

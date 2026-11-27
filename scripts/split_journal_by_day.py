@@ -2,13 +2,14 @@
 
 旧版本会把每天写进最近一篇日记，结果一篇文件里出现多个
 ``## YYYY-MM-DD`` 小标题。这个脚本把它们拆成一天一篇
-``journal-<日期>.md``，正文措辞与段落顺序不变：
+``journal-<日期>.md``（不加时段后缀，也不加序号），正文措辞与段落
+顺序不变：
 
 - 第一个日期标题之前的正文无法判断属于哪一天，原样并进最早那天的文件；
 - 目标文件已经存在且正文不同时整篇跳过，不覆盖；正文已经相同则视为
   上次已经拆好，可以继续（中断后重跑不会卡住）；
-- 同一天旧版写满另开留下的 ``journal-<日期>-N.md`` 会合并回
-  ``journal-<日期>.md``，保证每天只有一篇基础文件；
+- 同一天旧版留下的 ``journal-<日期>-N.md``、``journal-<日期>-morning.md``
+  等分篇会合并回 ``journal-<日期>.md``，保证每天只有一个文件；
 - 原文件在写入成功后移进回收站（``.trash/``），可以恢复。与原名相同的
   单日目标先写进 ``split-pending-*`` 临时文件，删源后进程被杀也能在下次
   运行时补完，不会只剩回收站里的一份。
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import re
 import sys
 from pathlib import Path
 
@@ -40,6 +42,33 @@ ROLLBACK_REASON = "拆分失败回滚"
 # 下一次运行靠这个临时文件把内容补完，不用只依赖回收站。
 PENDING_PREFIX = "split-pending-"
 PENDING_REASON = "拆分日记的临时文件"
+# 旧版同一天的分篇文件名：journal-<日期>-2.md（更早的数字序号）、
+# journal-<日期>-morning.md / -morning-2.md（dev.1 到 dev.3 的时段分篇）。
+# 这些是历史数据的格式，只在这个一次性脚本里识别；插件运行时只写
+# journal-<日期>.md，不再产生任何后缀。
+_LEGACY_SUFFIX_RE = re.compile(
+    r"^journal-(?P<date>\d{4}-\d{2}-\d{2})-"
+    r"(?:(?P<serial>\d+)"
+    r"|(?P<period>morning|afternoon|evening|night)(?:-(?P<period_serial>\d+))?)"
+    r"\.md$",
+    re.I,
+)
+_PERIOD_ORDER = {"night": 0, "morning": 1, "afternoon": 2, "evening": 3}
+
+
+def _legacy_order(name: str) -> tuple[int, int, str] | None:
+    """旧分篇在当天合并时的先后顺序；不是旧分篇返回 None。
+
+    无后缀的 base 由调用方单独排在最前；数字序号视为更早版本的续篇，
+    排在时段分篇之前；时段按 night → morning → afternoon → evening。
+    """
+    match = _LEGACY_SUFFIX_RE.match(name or "")
+    if match is None:
+        return None
+    if match.group("serial"):
+        return (0, int(match.group("serial")), name)
+    period = (match.group("period") or "").lower()
+    return (1, _PERIOD_ORDER.get(period, 9) * 100 + int(match.group("period_serial") or 1), name)
 
 
 def _day_content(doc: memstore.MemoryDoc, date: str, body: str) -> str:
@@ -124,7 +153,9 @@ async def _recover_pending(store: memstore.ScopeStore, label: str, log) -> int:
             log(f"{label}: 读不出临时文件 {name}，请手工检查")
             continue
         if not store.exists(target):
-            report = await store.write(target, content, actor=ACTOR)
+            report = await store.write(
+                target, content, actor=ACTOR, enforce_limits=False
+            )
             if not report.ok:
                 errors += 1
                 log(f"{label}: 补写 {target} 失败：{report.message}")
@@ -221,7 +252,8 @@ async def split_scope(
                 log(f"{label}: {target} 已经是同样的单日正文，跳过")
                 continue
             report = await store.write(
-                target, target_content, actor=ACTOR, previous=content
+                target, target_content, actor=ACTOR, previous=content,
+                enforce_limits=False,
             )
             if report.ok:
                 written.append(target)
@@ -248,7 +280,9 @@ async def split_scope(
             pending = _pending_name(target)
             # 先把单日内容落到临时文件：删源之后、写目标之前进程被杀，
             # 下一次运行能从临时文件补完，不会只剩回收站里的一份。
-            staged = await store.write(pending, target_content, actor=ACTOR)
+            staged = await store.write(
+                pending, target_content, actor=ACTOR, enforce_limits=False
+            )
             if not staged.ok:
                 errors += 1 + await _rollback(store, written, label, log)
                 _forget_targets(existing, written)
@@ -264,7 +298,8 @@ async def split_scope(
             log(f"{label}: 已把 {name} 的旧版移进回收站")
             existing.pop(source_key, None)
             report = await store.write(
-                target, target_content, actor=ACTOR, previous=content
+                target, target_content, actor=ACTOR, previous=content,
+                enforce_limits=False,
             )
             if report.ok:
                 existing[target.lower()] = target
@@ -280,7 +315,9 @@ async def split_scope(
                 log(f"{label}: 写入 {target} 失败：{report.message}")
                 # 目标与原名相同，原文件已经进回收站：先把它写回来，
                 # 再回滚其余目标，下一次重跑仍有源文件可拆。
-                restored = await store.write(name, content, actor=ACTOR)
+                restored = await store.write(
+                    name, content, actor=ACTOR, enforce_limits=False
+                )
                 if restored.ok:
                     log(f"{label}: 已恢复原文件 {name}，可修复后重跑")
                 else:
@@ -298,35 +335,41 @@ async def split_scope(
                 errors += 1 + await _rollback(store, written, label, log)
                 _forget_targets(existing, written)
                 log(f"{label}: 移走 {name} 失败：{removed.message}")
-    errors += await merge_legacy_numbered(store, label, apply=apply, log=log)
+    errors += await merge_legacy_same_day(store, label, apply=apply, log=log)
     return errors
 
 
-async def merge_legacy_numbered(
+async def merge_legacy_same_day(
     store: memstore.ScopeStore,
     label: str,
     *,
     apply: bool,
     log,
 ) -> int:
-    """把旧版同一天写满留下的 journal-<日期>-N.md 合并回 base。
+    """把旧版同一天的多个分篇合并回 ``journal-<日期>.md``。
 
-    只合并无后缀的 base 与数字后缀文件；按时段分篇的
-    journal-<日期>-morning(-N).md 是 3.13.5 的正常结果，不在这里处理。
+    旧版会按时段加后缀（``-morning`` 等）或加序号（``-2``）；新规则一天
+    一个文件（PLAN 3.13.5），这里把同一天的旧分篇按开篇先后并进 base，
+    再把旧文件移进回收站。只认上面两种历史后缀，别的手工文件不动。
     """
     files = store.list_files()
-    groups: dict[str, dict[int, str]] = {}
+    groups: dict[str, list[tuple[tuple[int, int, str], str]]] = {}
     for name in files:
         date = journal.journal_date(name)
-        serial = journal.same_day_serial(name)
-        if not date or serial is None:
+        if not date:
             continue
-        groups.setdefault(date, {})[serial] = name
+        if name.lower() == journal.daily_name(date).lower():
+            order = (-1, 0, name)
+        else:
+            order = _legacy_order(name)
+            if order is None:
+                continue
+        groups.setdefault(date, []).append((order, name))
     errors = 0
     for date, group in sorted(groups.items()):
         if len(group) < 2:
             continue
-        names = [group[serial] for serial in sorted(group)]
+        names = [name for _order, name in sorted(group)]
         base = journal.daily_name(date)
         contents: list[tuple[str, str]] = []
         for name in names:
@@ -363,7 +406,7 @@ async def merge_legacy_numbered(
         merged = "\n\n".join(part for part in [base_body, *missing] if part)
         doc = memstore.parse_memory(base_content)
         detail = (
-            f"{label}: 同一天有 {len(names)} 篇旧数字后缀日记"
+            f"{label}: 同一天有 {len(names)} 篇旧分篇日记"
             f"（{date}） -> 合并回 {base}"
         )
         if not missing:
@@ -383,7 +426,8 @@ async def merge_legacy_numbered(
                 origin=doc.origin,
             )
             report = await store.write(
-                base, target_content, actor=ACTOR, previous=base_content
+                base, target_content, actor=ACTOR, previous=base_content,
+                enforce_limits=False,
             )
             if not report.ok:
                 errors += 1

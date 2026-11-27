@@ -1,12 +1,15 @@
-"""journal 日记：类型判定、按日分篇命名、索引折叠与拆分。
+"""journal 日记：类型判定、日界、一天一篇、索引折叠与拆分。
 
-日记按日历日期写，一天一篇（PLAN 3.13.5，时区沿用 3.9.2 第 1 条）：
+日记是"她的一本日记"（PLAN 3.13.5，2026-11-28 重新商定）：写她这一天
+在各个对话里的经历和感受，一天一篇，只写在小本本里：
 
-- 当天还没有日记就新开一篇 ``journal-<日期>.md``；
-- 当天这一篇超过 3000 字时另开一篇，文件名按开篇时的时段加后缀：
-  ``-morning``（6–12 点）、``-afternoon``（12–18 点）、``-evening``
-  （18–24 点）、``-night``（0–6 点）；
-- 同一时段又写满，再加序号：``journal-<日期>-morning-2.md``。
+- 每天一个文件 ``journal-<日期>.md``，不再按时段加后缀，也不再按序号
+  分篇；同一个文件写满 3000 字后新的追加被拒绝，而不是另开一篇。
+- 按"日界"分天：默认凌晨 5 点（配置 ``journal_day_start_hour``），
+  5 点之前写的算前一天的日记；填 0 表示按日历日期分天。时区沿用
+  AstrBot 配置的时区（3.9.2 第 1 条）。
+- 日记提醒在日界内的每一天提醒一次：到 ``journal_reminder_hour``
+  （默认 22 点）以后的第一轮私聊，如果这一天还没写日记就提醒。
 
 日记在索引里不占单独一行：非日记行保持原顺序，日记折叠成索引末尾的一
 个块——最近两篇各占一行，再加一行汇总。注入通道超出 200 行 / 25KB 时
@@ -14,7 +17,8 @@
 
 判定规则（任一成立即为日记）：
 - frontmatter 的 type 是 journal；
-- 文件名以 journal-<YYYY-MM-DD> 开头。
+- 文件名以 journal-<YYYY-MM-DD> 开头（旧版带时段或序号后缀的文件也
+  仍按日期认出来，方便读取与一次性拆分）。
 
 日记不参与关键词召回、身份必选，也不占单独的索引行；需要时按日期用
 memory_read 读取，或用 memory_search 搜索。
@@ -25,11 +29,20 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, tzinfo
+from datetime import date, datetime, time as dt_time, timedelta, tzinfo
+
+from . import self_profile
 
 JOURNAL_TYPE = "journal"
 # 索引里保留最近几篇日记各占一行；其余只进汇总
 RECENT_ENTRIES = 2
+
+# 日界与提醒时刻的默认值（PLAN 3.13.5）：5 点之前算前一天，22 点以后提醒
+DEFAULT_DAY_START_HOUR = 5
+DEFAULT_REMINDER_HOUR = 22
+# 字数规则与 self.md 一致（PLAN 3.13.5 沿用 3.13.4）
+SOFT_LIMIT = self_profile.SOFT_LIMIT
+HARD_LIMIT = self_profile.HARD_LIMIT
 
 JOURNAL_DATE_RE = re.compile(r"^journal-(\d{4}-\d{2}-\d{2})")
 _DAY_HEADING_RE = re.compile(
@@ -37,22 +50,7 @@ _DAY_HEADING_RE = re.compile(
 )
 # ``` / ~~~ 围栏代码块；里面的日期标题不是日记分界
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
-# 一天之内的发文时段：night 0–6、morning 6–12、afternoon 12–18、evening 18–24
-PERIODS = (
-    ("night", 0, 6),
-    ("morning", 6, 12),
-    ("afternoon", 12, 18),
-    ("evening", 18, 24),
-)
-_PERIOD_ORDER = {name: index for index, (name, _start, _end) in enumerate(PERIODS)}
-# 当天的分篇文件名：journal-<日期>[-<时段>[-<序号>]]
-_DAILY_NAME_RE = re.compile(
-    r"^journal-(?P<date>\d{4}-\d{2}-\d{2})"
-    r"(?:-(?P<period>night|morning|afternoon|evening)"
-    r"(?:-(?P<serial>\d+))?"
-    r"|-(?P<legacy_serial>\d+))?\.md$",
-    re.I,
-)
+_HOUR_RE = re.compile(r"^[+-]?\d+$")
 _TARGET_RE = re.compile(r"\]\(([^()\s]+\.md)\)")
 _SUMMARY_PREFIX = "- 日记共 "
 _SUMMARY_MARK = "不自动召回"
@@ -93,73 +91,119 @@ def journal_date(name: str) -> str:
 
 
 def daily_name(date: str) -> str:
-    """一天的第一篇日记文件名：journal-<日期>.md。"""
+    """一天的日记文件名：journal-<日期>.md。"""
     return f"journal-{date}.md"
 
 
-def period_of(now: float, tz: tzinfo | None = None) -> str:
-    """开篇时的时段名；tz 为 None 时用本机时区（与插件其他日期逻辑一致）。"""
-    hour = datetime.fromtimestamp(now, tz).hour
-    for name, start, end in PERIODS:
-        if start <= hour < end:
-            return name
-    return "night"
+# ---------------------------------------------------------------- 日界
 
 
-def same_day_serial(name: str) -> int | None:
-    """同日分篇的旧序号：base 为 0，journal-<日期>-N.md 为 N。
+def parse_hour(raw: object, default: int) -> tuple[int, bool]:
+    """把配置里的小时解析成 0–23 的整数；不合法时返回 (默认值, False)。
 
-    按时段分篇的 journal-<日期>-morning(-N).md 不属于旧序号，返回 None。
-    拆分脚本用它把旧版同一天写满留下的多篇合并回 base。
+    只接受整数（JSON 里的数字或纯数字字符串）；小数、布尔、越界值都算
+    不合法。调用方据此回退默认值并记 warning（PLAN 3.13.5）。
     """
-    match = _DAILY_NAME_RE.match(name or "")
-    if match is None or match.group("period"):
-        return None
-    if match.group("legacy_serial"):
-        return int(match.group("legacy_serial"))
-    return 0
+    if isinstance(raw, bool):
+        return default, False
+    if isinstance(raw, int):
+        value = raw
+    elif isinstance(raw, str) and _HOUR_RE.match(raw.strip()):
+        value = int(raw.strip())
+    else:
+        return default, False
+    if not 0 <= value <= 23:
+        return default, False
+    return value, True
 
 
-def journal_order(name: str) -> tuple[int, int, str]:
-    """当天几篇日记的先后顺序：无后缀 → 旧版数字后缀 → 各时段及序号。
+def journal_day(
+    now: float, start_hour: int = DEFAULT_DAY_START_HOUR, tz: tzinfo | None = None
+) -> date:
+    """这一时刻属于哪一天的日记。
 
-    整理记忆会重写旧日记、刷新 updated，所以当天该接着哪一篇写不能看
-    mtime，只能按文件名里记录的“开篇先后”判断。
+    start_hour 为 0 时就是纯日历日期；大于 0 时，当天这个点之前算前一天。
+    tz 为 None 时用本机时区，与插件其他日期逻辑一致。
     """
-    match = _DAILY_NAME_RE.match(name or "")
-    if match is None:
-        return (0, 0, name or "")
-    if match.group("legacy_serial"):
-        return (1, int(match.group("legacy_serial")), name)
-    if not match.group("period"):
-        return (0, 0, name)
-    order = 2 + _PERIOD_ORDER.get(match.group("period").lower(), len(PERIODS))
-    return (order, int(match.group("serial") or 1), name)
+    local = datetime.fromtimestamp(now, tz)
+    if start_hour and local.hour < start_hour:
+        return local.date() - timedelta(days=1)
+    return local.date()
 
 
-def next_daily_name(
-    date: str,
-    now: float,
+def reminder_time(
+    day: date,
+    start_hour: int = DEFAULT_DAY_START_HOUR,
+    reminder_hour: int = DEFAULT_REMINDER_HOUR,
     tz: tzinfo | None = None,
-    existing: set[str] | None = None,
-) -> str:
-    """当天需要另开一篇时的文件名。
+) -> float:
+    """某一天日记的提醒时刻。
 
-    当天还没有日记时用无后缀的 ``journal-<日期>.md``；已经有这一篇时按
-    开篇时的时段加后缀，同一时段已有文件就依次加 -2、-3…。
+    提醒时刻按这一天从日界开始算：日界 5 点、提醒 22 点，就是当天
+    22:00；日界 5 点、提醒 0 点，就是第二天 0:00。日界为 0 时就是
+    当天 reminder_hour 点。
     """
-    names = {str(name).lower() for name in (existing or set())}
-    base = f"journal-{date}"
-    if f"{base}.md" not in names:
-        return f"{base}.md"
-    prefix = f"{base}-{period_of(now, tz)}"
-    candidate = f"{prefix}.md"
-    if candidate not in names:
-        return candidate
-    serial = 2
-    while f"{prefix}-{serial}.md" in names:
-        serial += 1
-    return f"{prefix}-{serial}.md"
+    start = datetime.combine(day, dt_time(0, 0), tzinfo=tz) + timedelta(
+        hours=start_hour
+    )
+    offset = (reminder_hour - start_hour) % 24
+    return (start + timedelta(hours=offset)).timestamp()
+
+
+def reminder_due(
+    now: float,
+    start_hour: int = DEFAULT_DAY_START_HOUR,
+    reminder_hour: int = DEFAULT_REMINDER_HOUR,
+    tz: tzinfo | None = None,
+) -> bool:
+    """现在是否已进入这一天日记的提醒时段。"""
+    day = journal_day(now, start_hour, tz)
+    return now >= reminder_time(day, start_hour, reminder_hour, tz)
+
+
+# ---------------------------------------------------------------- 字数
+
+
+def hard_limit_problem(body: str) -> str:
+    """日记正文超过 HARD_LIMIT 时的拒绝说明；没超过返回空串。"""
+    size = len(body or "")
+    if size <= HARD_LIMIT:
+        return ""
+    return (
+        f"日记已经 {size} 字，超过 {HARD_LIMIT} 字上限，本次写入被拒绝；"
+        "可以先精简这篇日记，再写新的内容。"
+    )
+
+
+def soft_limit_hint(body: str) -> str:
+    """日记正文超过 SOFT_LIMIT 时的回执提醒；没超过返回空串。"""
+    size = len(body or "")
+    if size <= SOFT_LIMIT:
+        return ""
+    return (
+        f"提醒：日记已经 {size} 字，超过 {SOFT_LIMIT} 字的精简线；"
+        f"超过 {HARD_LIMIT} 字会被拒绝写入，写短一点，或先精简旧内容。"
+    )
+
+
+def reminder_lines() -> tuple[str, str]:
+    """日记提醒的正文（PLAN 3.13.5）。
+
+    由 core.reminder.build_block 接在写记忆提醒后面，放在同一个
+    _no_save 位置、不进历史；系统提示那句由 build_block 统一加。
+    """
+    return (
+        "日记提醒：今天还没写日记。回顾这一天的经历和感受，用第一人称"
+        "写进小本本的日记（memory_edit，scope=notebook，file=journal，"
+        "mode=append）：写你在各个对话里经历了什么、感受如何，不抄别人的"
+        "原话；别人的私事不写进日记，那段私聊开着悄悄话时记成那里的笔记，"
+        "没开就不记。",
+        "另外回顾这段时间，有没有新的喜好、讨厌、经历值得写进 "
+        f"{self_profile.SELF_FILENAME}；没有就不写。",
+    )
+
+
+# ---------------------------------------------------------------- 正文拆分
 
 
 def _day_headings(text: str) -> list[tuple[str, int, int]]:
