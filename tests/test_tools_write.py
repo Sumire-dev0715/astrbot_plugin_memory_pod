@@ -693,12 +693,15 @@ def test_forgotten_whisper_profile_restored_on_next_private_message(tmp_path):
     run(whisper.forget_stale(86400.0))
     assert whisper.has_forgotten("user-123.md")
 
-    req = make_request("我回来了")
+    req = make_request("私密档案内容")
     run(plugin._process_request(event, req))
     assert not whisper.has_forgotten("user-123.md")
-    opening = opening_text(req)
-    assert "### whisper/user-123.md" in opening
-    assert "私密档案内容" in opening
+    assert "whisper/user-123.md" not in opening_text(req)
+    assert any(
+        part["text"].startswith("<memory_pod_recall>")
+        and "私密档案内容" in part["text"]
+        for part in req.extra_user_content_parts
+    )
 
 
 def test_read_with_leading_slash_still_counts_as_read(tmp_path):
@@ -1571,8 +1574,8 @@ def test_agreement_edit_and_delete_refresh_every_session_opening(tmp_path):
     assert block is None or "rule.md" not in block
 
 
-def test_whisper_agreement_refreshes_current_session_opening(tmp_path):
-    """悄悄话里的 agreement 只在这段对话生效，但也要马上出现在开头块里。"""
+def test_whisper_agreement_is_readable_without_refreshing_opening(tmp_path):
+    """悄悄话中的 agreement 可在本会话显式读取，开头块不读取它。"""
     plugin = make_plugin(tmp_path)
     event_a = FakeEvent("Bot-A", "1", umo="Bot-A:GroupMessage:900", admin=True)
     event_b = FakeEvent("Bot-A", "2", umo="Bot-A:GroupMessage:901")
@@ -1586,19 +1589,15 @@ def test_whisper_agreement_refreshes_current_session_opening(tmp_path):
             event_a, "whisper", "rule.md", "agreement", "本群规则", "在这个群里叫老大"
         )
     )
-    # 只作废本会话；别的会话看不到这条悄悄话，不需要重建
-    assert rt_a.index_loaded is False
-    assert rt_b.index_loaded is True
-    assert "rule.md" in run(plugin._index_block(rt_a, event_a))
-    block_b = run(plugin._index_block(rt_b, event_b))
-    assert block_b is None or "rule.md" not in block_b
+    assert rt_a.index_loaded and rt_b.index_loaded
+    assert "rule.md" not in (run(plugin._index_block(rt_a, event_a)) or "")
+    assert "rule.md" not in (run(plugin._index_block(rt_b, event_b)) or "")
+    assert "在这个群里叫老大" in run(plugin.memory_read(event_a, "whisper", "rule.md"))
 
-    # 删除也马上从本会话的开头块消失
-    run(plugin._index_block(rt_a, event_a))
     assert "已删除 whisper/rule.md" in run(
         plugin.memory_delete(event_a, "whisper", "rule.md", "不用了")
     )
-    assert rt_a.index_loaded is False
+    assert rt_a.index_loaded is True
     block = run(plugin._index_block(rt_a, event_a))
     assert block is None or "rule.md" not in block
 

@@ -1,7 +1,7 @@
 /* 运行时场景：悄悄话、上下文面板，以及管理页的概览、整理、备份与迁移。
  * 由 tests/test_page_runtime.py 起后端后运行；单独运行需要环境变量 MP_PORT。 */
 "use strict";
-const { boot, assert, until, sleep, section, summary } = require("../harness.js");
+const { boot, backend, assert, until, sleep, section, summary } = require("../harness.js");
 
 (async () => {
   await (await boot()).reset();
@@ -236,6 +236,51 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
   console.log("  平台改名确认:", text($(".overlay")).slice(0, 300));
   click(find(".overlay button", "取消"));
   await until(() => !$(".overlay"), "取消");
+
+  await backend("/__add_legacy_whisper_journal");
+  click(find(".nav-item", "悄悄话"));
+  await until(() => find(".row-conv", "产品讨论群") || find(".row", "group-secret.md"), "回到悄悄话");
+  const conversation = find(".row-conv", "产品讨论群");
+  if (conversation) {
+    click(conversation);
+  }
+  click($(".topbar-actions button"));
+  section("F 已有日记原地编辑");
+  const journal = "journal-2026-11-27.md";
+  await until(() => $(".group-toggle"), "旧日记分组");
+  click($(".group-toggle"));
+  await until(() => find(".row", journal), "旧日记行");
+  click(find(".row", journal));
+  await until(() => find(".detail-actions button", "编辑"), "打开已有日记");
+  click(find(".detail-actions button", "编辑"));
+  await until(() => $(".editor select"), "已有日记表单");
+  assert($(".editor input.mono").hasAttribute("readonly"), "日记文件名只读");
+  assert($(".editor select").disabled, "日记类型锁定");
+  input($(".editor textarea"), "表单改过的日记正文。");
+  click(find(".detail-head button", "保存"));
+  await until(() => $(".overlay .diff"), "表单保存前对比");
+  click(find(".overlay button", "保存"));
+  await until(() => find(".detail-actions button", "编辑"), "表单保存后返回日记");
+  const fieldsSave = p.lastCall("file/save");
+  assert(fieldsSave.body.mode === "fields" && fieldsSave.body.oldFile === journal && fieldsSave.body.baseMtime > 0, "表单保存走原地编辑");
+  click(find(".detail-actions button", "编辑"));
+  await until(() => $(".editor select"), "再次编辑日记");
+  click(find(".segmented button", "原文"));
+  const raw = $(".editor textarea");
+  const original = raw.value;
+  input(raw, original.replace("type: journal", "type: note"));
+  click(find(".detail-head button", "保存"));
+  await until(() => /不能改名或更改类型/.test(text($("#toasts"))), "原文转类型被拦截");
+  assert(!$(".overlay") && p.lastCall("file/save") === fieldsSave, "转类型不发保存请求");
+  await until(() => $('[data-fk="save"]').getAttribute("aria-busy") !== "true", "上一次保存校验结束");
+  input($(".editor textarea"), original + "\n原文追加。");
+  click($('[data-fk="save"]'));
+  await until(() => $(".overlay .diff"), "原文保存前对比");
+  click(find(".overlay button", "保存"));
+  await until(() => p.lastCall("file/save").body.mode === "raw", "原文保存请求");
+  await until(() => find(".detail-actions button", "编辑"), "原文保存后返回日记");
+  const disk = await p.peek("whisper", fieldsSave.body.key, journal);
+  assert(/表单改过的日记正文/.test(disk.content) && /原文追加/.test(disk.content), "两次保存都写到已有文件");
 
   console.log("\nuncaught:", p.uncaught().map((e) => String(e && e.stack || e).slice(0, 300)));
   assert(p.uncaught().length === 0, "没有未捕获错误");

@@ -29,7 +29,7 @@ def seed(plugin):
     return board, notebook
 
 
-def test_private_opening_pins_notebook_and_whisper_profile(tmp_path):
+def test_private_opening_pins_only_exact_sender_notebook_profile(tmp_path):
     plugin = make_plugin(tmp_path)
     seed(plugin)
     event = FakeEvent("Bot-A", sender_id="123")
@@ -43,14 +43,65 @@ def test_private_opening_pins_notebook_and_whisper_profile(tmp_path):
     # 留言板全文
     assert "11 月 11 日新员工 teto 入职" in opening
     assert "署名：管理员" in opening
-    # 小本本与悄悄话索引
+    # 只有小本本索引
     assert "# 小本本索引" in opening
-    assert "# 这段对话的悄悄话索引" in opening
-    # 私聊：对方的小本本档案与悄悄话档案都在开头块
+    assert "# 这段对话的悄悄话索引" not in opening
+    # 只钉当前发送者的小本本主档案
     assert "### notebook/user-123.md" in opening
-    assert "### whisper/user-123.md" in opening
+    assert "### whisper/user-123.md" not in opening
+    assert "### notebook/user-456.md" not in opening
     assert "身份：工程师，喜欢猫" in opening
-    assert "私密：最近在考虑换工作" in opening
+    assert "私密：最近在考虑换工作" not in opening
+    assert "secret.md" not in opening
+    assert set(rt.index_pinned) == {"notebook/user-123.md"}
+    assert all(ref.startswith("notebook/") for ref in rt.index_refs)
+    assert not any(ref.startswith("whisper/") for ref in rt.index_seen)
+    assert whisper.usage_of("user-123.md").uses == 0
+
+
+def test_opening_never_accesses_whisper_even_for_unknown_grant(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, whisper_default="none")
+    _, notebook = seed(plugin)
+    event = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:FriendMessage:other-target")
+    whisper = plugin._whisper_scope(event.unified_msg_origin)
+    run(whisper.write("journal-2026-11-27.md", thing("old", body="私密日记")))
+    run(notebook.write("user-123-topic.md", person_file("123", "人物档案话题正文")))
+    run(notebook.write("user-other.md", person_file("other", "别人的主档案正文")))
+    reads = []
+    read_notebook = notebook.read
+
+    async def spy(name):
+        reads.append(name)
+        return await read_notebook(name)
+
+    def forbidden(*args):
+        raise AssertionError("opening accessed the whisper store")
+
+    monkeypatch.setattr(notebook, "read", spy)
+    monkeypatch.setattr(plugin, "_whisper_scope", forbidden)
+    rt = main.RuntimeSession()
+    opening = run(plugin._index_block(rt, event, record_usage=True))
+    assert "状态：无" in opening and "### notebook/user-123.md" in opening
+    assert "私密日记" not in opening and "journal-2026-11-27.md" not in opening
+    assert reads == ["MEMORY.md", "user-123.md"]
+    assert run(plugin._index_block(rt, event, record_usage=True)) == opening
+    assert reads == ["MEMORY.md", "user-123.md"]
+
+
+def test_first_notebook_profile_write_refreshes_matching_sender_snapshot(tmp_path):
+    plugin = make_plugin(tmp_path)
+    alice = FakeEvent("Bot-A", sender_id="123")
+    bob = FakeEvent("Bot-A", sender_id="456")
+    other_bot = FakeEvent("Bot-B", sender_id="123")
+    targets = [alice, bob, other_bot]
+    runtimes = [run(plugin._runtime(event.unified_msg_origin)) for event in targets]
+    for runtime, event in zip(runtimes, targets):
+        assert "user-123.md" not in run(plugin._index_block(runtime, event))
+    receipt = run(plugin.memory_write(alice, "notebook", "user-123.md", "person",
+                                      "主档案", "本人合成档案正文"))
+    assert "已写入 notebook/user-123.md" in receipt
+    assert [runtime.index_loaded for runtime in runtimes] == [False, True, True]
+    assert "本人合成档案正文" in run(plugin._index_block(runtimes[0], alice))
 
 
 def test_group_opening_never_contains_anyones_whisper(tmp_path):
@@ -73,8 +124,7 @@ def test_group_opening_never_contains_anyones_whisper(tmp_path):
     assert "私密：健康情况" not in opening
     assert "只属于私聊的秘密" not in opening
     assert "whisper/user-123.md" not in opening
-    # 只出现这个群自己的悄悄话索引
-    assert "group-secret.md" in opening
+    assert "group-secret.md" not in opening
 
 
 def test_group_recall_never_pulls_private_whisper(tmp_path):
@@ -106,7 +156,7 @@ def test_recall_forces_sender_notebook_profile_in_group(tmp_path):
     assert "身份：工程师，喜欢猫" in block
 
 
-def test_private_whisper_profile_is_not_repeated_in_recall(tmp_path):
+def test_private_whisper_profile_is_available_through_recall(tmp_path):
     plugin = make_plugin(tmp_path)
     seed(plugin)
     event = FakeEvent("Bot-A", sender_id="123")
@@ -114,9 +164,9 @@ def test_private_whisper_profile_is_not_repeated_in_recall(tmp_path):
     run(whisper.write("user-123.md", person_file("123", "私密档案内容")))
     rt = main.RuntimeSession()
     opening = run(plugin._index_block(rt, event))
-    assert "私密档案内容" in opening
+    assert "私密档案内容" not in opening
     block = run(plugin._recall_message(event, event.unified_msg_origin, "私密档案", rt))
-    assert block is None or "私密档案内容" not in block
+    assert block and "私密档案内容" in block
 
 
 def test_tool_search_and_read_cannot_reach_other_conversations_whisper(tmp_path):
@@ -173,7 +223,7 @@ def test_request_injects_guidance_opening_and_recall_as_temp_parts(tmp_path):
         extra_user_content_parts=[],
     )
     run(plugin._process_request(event, req))
-    assert "# 长期记忆（鲸群记忆）" in req.system_prompt
+    assert req.system_prompt == "你是测试机器人。" + plugin._guidance(event.unified_msg_origin)
     texts = [part["text"] for part in req.extra_user_content_parts]
     opening = next(text for text in texts if text.startswith("<memory_pod_index>"))
     assert "11 月 11 日新员工 teto 入职" in opening
@@ -201,6 +251,53 @@ def test_request_injects_guidance_opening_and_recall_as_temp_parts(tmp_path):
         if part["text"].startswith("<memory_pod_index>")
     )
     assert second == first
+
+
+def test_handoff_review_uses_target_memory_without_chat_side_effects(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    plugin = make_plugin(tmp_path)
+    seed(plugin)
+    event = FakeEvent("Bot-A", sender_id="123")
+    umo = event.unified_msg_origin
+    whisper = plugin._whisper_scope(umo)
+    run(whisper.write("target.md", thing("target", body="交接关键词的目标记忆")))
+    other = plugin._whisper_scope("Bot-A:FriendMessage:456")
+    run(other.write("source.md", thing("source", body="交接关键词的来源记忆")))
+    target_rt = run(plugin._runtime(umo))
+    target_rt.cid = "ordinary"
+    target_rt.turn_count = 7
+    target_rt.reminder_sent = True
+    target_rt.seen = {"notebook/read.md": "previous"}
+    extras = {"whale_wake_handoff_review": True}
+    event.get_extra = extras.get
+    event.set_extra = extras.__setitem__
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("handoff touched regular chat state")
+
+    for name in ("_touch_registry", "_maybe_remind", "_schedule_history_cleanup",
+                 "_maybe_forget", "_save_stats", "_restore_identities"):
+        monkeypatch.setattr(plugin, name, forbidden)
+    contexts = [{"role": "assistant", "content": "目标会话历史"}]
+    req = SimpleNamespace(prompt="交接关键词", contexts=contexts, system_prompt="原系统内容",
+                          conversation=SimpleNamespace(cid="review"), extra_user_content_parts=[])
+    run(plugin.inject_memory(event, req))
+    assert extras["whale_wake_handoff_memory_ready"] is True
+    assert req.prompt == "交接关键词" and req.contexts is contexts
+    assert req.system_prompt.startswith("原系统内容")
+    opening = next(p["text"] for p in req.extra_user_content_parts
+                   if p["text"].startswith("<memory_pod_index>"))
+    recall = next(p["text"] for p in req.extra_user_content_parts
+                  if p["text"].startswith("<memory_pod_recall>"))
+    assert "身份：工程师，喜欢猫" in opening and "target.md" not in opening
+    assert "交接关键词的目标记忆" in recall and "来源记忆" not in recall
+    assert target_rt.cid == "ordinary" and not target_rt.index_loaded
+    assert target_rt.turn_count == 7 and target_rt.reminder_sent
+    assert target_rt.seen == {"notebook/read.md": "previous"}
+    assert whisper.usage_of("target.md").uses == 0
+    run(plugin.record_usage(event, SimpleNamespace(raw_completion={"usage": {"prompt_tokens": 123}})))
+    assert target_rt.stats.actual == 0
 
 
 def test_board_notice_from_one_bot_visible_to_another_with_signature(tmp_path):

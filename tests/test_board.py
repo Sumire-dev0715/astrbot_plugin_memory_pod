@@ -62,12 +62,12 @@ def test_board_empty_returns_empty_string():
     assert pkg_injection.render_board_notices([]) == ""
 
 
-def test_opening_block_contains_board_full_text_and_scope_indexes():
+def test_opening_block_contains_board_full_text_and_notebook_index():
     board = pkg_injection.render_board_notices(
         [notice("notice.md", "11 月 11 日新员工 teto 入职", signature="管理员")]
     )
     block = pkg_injection.build_opening_block(
-        board, "- notebook.md — 小本本", "- whisper.md — 悄悄话", []
+        board, "- notebook.md — 小本本"
     )
     assert block.startswith(pkg_prompts.INDEX_BLOCK_OPEN)
     assert pkg_prompts.DATA_NOTICE in block
@@ -75,12 +75,11 @@ def test_opening_block_contains_board_full_text_and_scope_indexes():
     assert "11 月 11 日新员工 teto 入职" in block
     assert "署名：管理员" in block
     assert pkg_injection.NOTEBOOK_HEADING in block
-    assert pkg_injection.WHISPER_HEADING in block
-    assert "notebook.md" in block and "whisper.md" in block
+    assert "notebook.md" in block
 
 
 def test_opening_block_none_when_everything_empty():
-    assert pkg_injection.build_opening_block("", " ", "", []) is None
+    assert pkg_injection.build_opening_block("", " ") is None
 
 
 def _page(name):

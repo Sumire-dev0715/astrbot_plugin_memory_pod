@@ -1550,6 +1550,75 @@ def test_file_save_rejects_journal_outside_notebook(tmp_path):
     assert "日记只写在小本本" in result["message"]
 
 
+def test_file_save_whisper_journal_in_place_keeps_history_and_conflict_check(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    key = pkg_memstore.safe_key("Bot-A:FriendMessage:10001")
+    plugin._whisper_grants.set_state("Bot-A", "10001", "readonly")
+    store = plugin._store.whisper_scope_by_key(key)
+    name = "diary.md"
+    call(store.write(name, thing("diary", body="旧日记", mem_type="journal")))
+    base = call(store.read(name))
+    payload = {"scope": "whisper", "key": key, "file": name, "oldFile": name,
+               "type": "journal", "description": "旧日记", "body": "表单更新"}
+
+    body(dict(payload, baseMtime=store.mtime(name) - 10))
+    assert "刷新" in route(dashboard, "file_save")["message"]
+    assert call(store.read(name)) == base
+    body(dict(payload, baseMtime=store.mtime(name)))
+    assert route(dashboard, "file_save")["status"] == "ok"
+    latest = call(store.read(name))
+    assert "表单更新" in latest
+    body(dict(payload, mode="raw", content=latest.replace("表单更新", "原文更新"),
+              baseMtime=store.mtime(name)))
+    assert route(dashboard, "file_save")["status"] == "ok"
+    assert "原文更新" in call(store.read(name))
+    assert set(store.list_files()) == {name}
+    versions = store.history_versions(name)
+    assert len(versions) == 2
+    assert {store.read_history(name, item.version) for item in versions} == {base, latest}
+
+
+def test_file_save_whisper_journal_cannot_be_renamed_or_converted(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    store = plugin._store.whisper_scope_by_key("session-a")
+    dated = "journal-2026-11-27.md"
+    call(store.write(dated, thing("dated", body="日期文件", mem_type="journal")))
+    call(store.write("diary.md", thing("diary", body="无日期文件", mem_type="journal")))
+    call(store.write("note.md", thing("note", body="普通笔记")))
+    originals = {name: call(store.read(name)) for name in store.list_files()}
+    for name, old, kind in [
+        (dated, dated, "note"),
+        ("diary.md", "diary.md", "note"),
+        ("renamed.md", "diary.md", "note"),
+        ("renamed.md", dated, "journal"),
+        ("note.md", "note.md", "journal"),
+    ]:
+        for mode in ("fields", "raw"):
+            body({"scope": "whisper", "key": "session-a", "file": name,
+                  "oldFile": old, "mode": mode, "type": kind, "description": "摘要",
+                  "body": "改写", "content": thing("edit", body="改写", mem_type=kind),
+                  "baseMtime": store.mtime(old)})
+            assert route(dashboard, "file_save")["status"] == "error", (name, old, mode)
+    assert {name: call(store.read(name)) for name in store.list_files()} == originals
+
+
+def test_file_save_whisper_dated_legacy_journal_can_keep_existing_type(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    store = plugin._store.whisper_scope_by_key("session-a")
+    name = "journal-2026-11-27.md"
+    call(store.write(name, thing("legacy", body="旧版", mem_type="note")))
+    payload = {"scope": "whisper", "key": "session-a", "file": name, "oldFile": name}
+    text = call(store.read(name))
+    body(dict(payload, mode="raw", content=text.replace("旧版", "新版"),
+              baseMtime=store.mtime(name)))
+    assert route(dashboard, "file_save")["status"] == "ok"
+    assert pkg_memstore.parse_memory(call(store.read(name))).type == "note"
+    body(dict(payload, type="journal", description="摘要", body="表单版",
+              baseMtime=store.mtime(name)))
+    assert route(dashboard, "file_save")["status"] == "ok"
+    assert pkg_memstore.parse_memory(call(store.read(name))).type == "journal"
+
+
 def test_file_save_journal_in_notebook_uses_soft_and_hard_limits(tmp_path):
     plugin, dashboard = setup(tmp_path)
     store = plugin._store.notebook_scope("Bot-A")

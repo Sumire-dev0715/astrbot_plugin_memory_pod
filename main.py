@@ -170,6 +170,7 @@ class RuntimeSession:
     index_journal_day: date | None = None
     # 私聊人物档案的快照签名（(pin, 平台, 发送者)）；身份变了就重建
     index_pin_key: tuple = ()
+    index_whisper_grant: str = ""
     # 开头块里已钉住的人物档案：ref -> 注入时的内容摘要（检测快照后的修改）
     index_pinned: dict[str, str] = field(default_factory=dict)
     # 开头块索引里实际出现过的文件引用；指针行据此决定是否附描述
@@ -201,6 +202,7 @@ class RuntimeSession:
         self.index_day = None
         self.index_journal_day = None
         self.index_pin_key = ()
+        self.index_whisper_grant = ""
         self.index_pinned = {}
         self.index_refs = set()
         self.index_seen = {}
@@ -807,7 +809,9 @@ class MemoryPodPlugin(Star):
                 ids.append(platform_id)
         return ids
 
-    def _whisper_grant_state(self, event: AstrMessageEvent) -> str:
+    def _whisper_grant_state(
+        self, event: AstrMessageEvent, *, migrate_legacy: bool = True
+    ) -> str:
         """当前私聊对象的悄悄话状态；群聊返回空串（群聊不受授权限制）。
 
         身份取事件 UMO 里的「平台 + 对方 ID」：QQ 私聊的对方 ID 就是 QQ 号。
@@ -825,8 +829,10 @@ class MemoryPodPlugin(Star):
         if not platform:
             platform = self._platform_of(umo)
         state = self._whisper_grants.state(platform, target)
-        if state != whisper_state.STATE_NONE or self._whisper_grants.has_entry(
-            platform, target
+        if (
+            not migrate_legacy
+            or state != whisper_state.STATE_NONE
+            or self._whisper_grants.has_entry(platform, target)
         ):
             return state
         # 旧目录在加载时可能还原不出身份（平台或对方含非 ASCII 字符），
@@ -891,18 +897,20 @@ class MemoryPodPlugin(Star):
             return
         # 其他插件自行发起的模型调用（event.request_llm，不带对话也没有历史）
         # 同样经过这个钩子：它不是本会话的对话请求，不注入也不碰快照
-        if getattr(req, "conversation", None) is None and not (req.contexts or []):
+        handoff = self._is_handoff_review(event)
+        if not handoff and getattr(req, "conversation", None) is None and not (req.contexts or []):
             return
-        rt = await self._runtime(umo)
+        # 交接审阅使用目标会话的记忆，运行状态独立于目标的真实聊天。
+        rt = RuntimeSession() if handoff else await self._runtime(umo)
         now = time.time()
-        if self._touch_registry(event, umo):
+        if not handoff and self._touch_registry(event, umo):
             await self._flush_registry()
         # 只读地看一眼 AstrBot 交给我们的历史：插件不改写 req.contexts
         contexts = [m for m in (req.contexts or []) if isinstance(m, dict)]
 
         # ---- 对话切换 / 重置：快照、"看过"记录与提醒轮次都从零开始 ----
-        cid = await self._conversation_id(event, req)
-        if cid != rt.cid or not contexts:
+        cid = "" if handoff else await self._conversation_id(event, req)
+        if not handoff and (cid != rt.cid or not contexts):
             rt.cid = cid
             rt.clear_index()
             # 新对话的模型没有上一段对话的记忆，整篇重写前要重新读
@@ -933,11 +941,14 @@ class MemoryPodPlugin(Star):
         query = str(req.prompt or "")
 
         # ---- 发送者标注：注入数字 ID，让记人不依赖可变可冒用的昵称 ----
-        self._label_sender(event, req)
+        if handoff:
+            req.prompt = prompts.neutralize_forgery(query)
+        else:
+            self._label_sender(event, req)
 
         memory_on = self._bool("enable_memory", True)
 
-        if memory_on:
+        if memory_on and not handoff:
             # 关闭记忆后不再动磁盘：历史与回收站的保留期清理也不跑
             self._schedule_history_cleanup()
             # 被遗忘的身份必选档案先恢复，开头块和本轮召回才能拿到全文；
@@ -949,13 +960,17 @@ class MemoryPodPlugin(Star):
         # ---- 开头块（对话内快照；新对话、历史开头变化、WebUI 改动后重读） ----
         opening = ""
         if memory_on:
-            opening = await self._index_block(rt, event, contexts, record_usage=True) or ""
+            opening = await self._index_block(
+                rt, event, contexts, record_usage=not handoff
+            ) or ""
         guidance = self._guidance(umo) if memory_on else ""
 
         # ---- 相关记忆召回：附在本轮用户消息的附加内容里，不入会话历史 ----
         recall_block = None
         if memory_on:
-            recall_block = await self._recall_message(event, umo, query, rt)
+            recall_block = await self._recall_message(
+                event, umo, query, rt, record_usage=False
+            ) if handoff else await self._recall_message(event, umo, query, rt)
 
         # ---- 心情与近况：和召回块放在同一个位置（_no_save 附加内容），
         # 不进开头块——改心情不会让前缀缓存失效（PLAN 3.13.4） ----
@@ -977,6 +992,9 @@ class MemoryPodPlugin(Star):
             self._attach_temp_part(req, recall_block, RECALL_MARKER)
         if now_block:
             self._attach_temp_part(req, now_block, now_state.NOW_BLOCK_OPEN)
+        if handoff:
+            event.set_extra("whale_wake_handoff_memory_ready", True)
+            return
 
         # ---- 按插件看到的样子估算本轮上下文构成（AstrBot 截断之前） ----
         estimator = tokens.TokenEstimator()
@@ -1016,6 +1034,11 @@ class MemoryPodPlugin(Star):
                 truncated=truncated,
                 estimate=rt.stats.estimate,
             )
+
+    @staticmethod
+    def _is_handoff_review(event: AstrMessageEvent) -> bool:
+        get_extra = getattr(event, "get_extra", None)
+        return bool(callable(get_extra) and get_extra("whale_wake_handoff_review"))
 
     async def _maybe_remind(
         self,
@@ -1211,7 +1234,7 @@ class MemoryPodPlugin(Star):
 
     @staticmethod
     def _journal_refs(
-        scope: str, headers: list[memstore.MemoryHeader], day: date
+        headers: list[memstore.MemoryHeader], day: date
     ) -> list[str]:
         """开头块用的日记引用：某作用域里文件名日期是这一天的日记。
 
@@ -1221,7 +1244,7 @@ class MemoryPodPlugin(Star):
         """
         key = day.isoformat()
         return [
-            f"{memstore.SCOPE_LABELS[scope]}/{header.file}"
+            f"{memstore.SCOPE_LABELS[memstore.SCOPE_NOTEBOOK]}/{header.file}"
             for header in sorted(headers, key=lambda item: item.file)
             if journal.is_journal(header.file, header.type)
             and journal.journal_date(header.file) == key
@@ -1235,25 +1258,16 @@ class MemoryPodPlugin(Star):
         *,
         record_usage: bool = False,
     ) -> str | None:
-        """开头块：自我设定、悄悄话状态、留言板全文、小本本与当前悄悄话的索引、私聊人物档案。
+        """开头块读取留言板和小本本。私聊可显示发送者档案、日记文件名与授权登记。
 
-        self.md 的全文在私聊和群聊的开头块里都放（PLAN 3.13.4，用户 2026-11-27
-        定）：精简后的人格对所有会话生效；私密设定算彩蛋，讲不讲由她自己判断。
-        私聊里第一段写明当前会话的悄悄话状态（开 / 只读 / 无，PLAN 3.13.3），
-        让她写之前就知道；群聊不写这一段，行为与以前一样。
-        快照只在对话切换、重置、历史开头被 AstrBot 改动、管理页改动、
-        身份变化或跨天后的第一轮刷新；记忆不变时逐轮逐字不变，才能命中
-        模型服务的前缀缓存。每天第一轮刷新是为了让过期的留言板告示最晚
-        第二天撤下（PLAN 3.9.2）。contexts 是构建快照时的历史，用来记下
-        开头指纹。record_usage 只在真正发给模型的请求路径上置真：管理指令
-        里估算开头块时不能把人物档案记成用过。
-
-        群聊里只放这个群自己的悄悄话索引，别的对话（包括任何人的私聊）
-        的悄悄话不会出现在候选里（PLAN 3.8.3 第 1 条）。
+        快照在对话切换、历史开头变化、相关记忆改动、身份变化或跨天时刷新。
+        contexts 用来记下历史开头指纹，record_usage 只在实际发给模型时置真。
         """
         pin_key = self._pin_profile_key(event)
         now = time.time()
         tz = self.expiry_timezone()
+        private = self._is_private_event(event)
+        grant = self._whisper_grant_state(event, migrate_legacy=False) if private else ""
         # 跨天或跨过日界后第一轮重建快照：留言板告示按日历日期判断到期，
         # 日记的今天/昨天与日记提醒按日界算（PLAN 3.13.5）
         today = expiry.local_date(now, tz)
@@ -1265,6 +1279,7 @@ class MemoryPodPlugin(Star):
             and rt.index_day == today
             and rt.index_journal_day == journal_today
             and rt.index_pin_key == pin_key
+            and rt.index_whisper_grant == grant
         ):
             if record_usage:
                 # 钉在开头块的档案与留言板每轮都真的发给了模型，使用统计也要记；
@@ -1278,9 +1293,7 @@ class MemoryPodPlugin(Star):
         notices = await self._board_notices(now)
         board_text = injection.render_board_notices(notices)
         notebook_scope = self._notebook_scope(event)
-        whisper_scope = self._whisper_scope(umo)
         notebook_snap = await notebook_scope.load_index()
-        whisper_snap = await whisper_scope.load_index()
         self_content: str | None = None
         self_name = ""
         self_text = ""
@@ -1297,7 +1310,6 @@ class MemoryPodPlugin(Star):
         # 开头块里不能看起来像本地记录（PLAN 3.9.1 第 4 条）
         current_session = origin.session_hash(umo)
         notebook_headers = await asyncio.to_thread(notebook_scope.headers)
-        whisper_headers = await asyncio.to_thread(whisper_scope.headers)
         notebook_index = injection.annotate_index(
             notebook_snap.text,
             memstore.SCOPE_NOTEBOOK,
@@ -1305,26 +1317,13 @@ class MemoryPodPlugin(Star):
             current_session,
             now,
         )
-        whisper_index = injection.annotate_index(
-            whisper_snap.text,
-            memstore.SCOPE_WHISPER,
-            whisper_headers,
-            current_session,
-            now,
-        )
-        # 今天与昨天的日记文件名（PLAN 3.13.5）：跨日界后她知道该去读哪一篇。
-        # 日记只写在小本本，这里也只列小本本的日记；只进私聊开头块——
-        # 3.13.1 规定这一轮范围只有私聊，群聊行为保持现状。
+        # 私聊只列小本本的今天和昨天日记，不探测悄悄话文件。
         journal_files = ""
-        if self._is_private_event(event):
+        if private:
             yesterday = journal_today - timedelta(days=1)
             journal_files = injection.journal_files_text(
-                self._journal_refs(
-                    memstore.SCOPE_NOTEBOOK, notebook_headers, journal_today
-                ),
-                self._journal_refs(
-                    memstore.SCOPE_NOTEBOOK, notebook_headers, yesterday
-                ),
+                self._journal_refs(notebook_headers, journal_today),
+                self._journal_refs(notebook_headers, yesterday),
             )
         profiles: list[injection.MemoryView] = []
         pinned: dict[str, str] = {}
@@ -1333,12 +1332,9 @@ class MemoryPodPlugin(Star):
         rt.index_block = injection.build_opening_block(
             board_text,
             notebook_index,
-            whisper_index,
             profiles,
             now,
-            whisper_status=injection.whisper_status_text(
-                self._whisper_grant_state(event)
-            ),
+            whisper_status=injection.whisper_status_text(grant),
             self_profile=self_text,
             journal_files=journal_files,
         )
@@ -1346,6 +1342,7 @@ class MemoryPodPlugin(Star):
         rt.index_day = today
         rt.index_journal_day = journal_today
         rt.index_pin_key = pin_key
+        rt.index_whisper_grant = grant
         rt.index_pinned = pinned
         if contexts is not None:
             head = context_stats.history_head(contexts)
@@ -1353,9 +1350,6 @@ class MemoryPodPlugin(Star):
         rt.index_refs = {
             f"{memstore.SCOPE_NOTEBOOK}/{name}"
             for name in injection.indexed_names(notebook_snap.text)
-        } | {
-            f"{memstore.SCOPE_WHISPER}/{name}"
-            for name in injection.indexed_names(whisper_snap.text)
         }
         # 开头块里真正带全文的条目：模型看过这一版，整篇重写前不必再读。
         # 只列标题、或正文被单条上限瘦身的条目不算。
@@ -1459,7 +1453,7 @@ class MemoryPodPlugin(Star):
         """私聊人物档案的快照签名；不是私聊时为空元组（不钉档案）。
 
         私聊里发送者的档案固定进开头块，不再每轮召回；群聊里不钉任何
-        人的悄悄话档案（PLAN 3.8.3）。
+        人的档案。
         """
         umo = str(getattr(event, "unified_msg_origin", "") or "")
         _, kind, _ = registry.parse_umo(umo)
@@ -1476,60 +1470,39 @@ class MemoryPodPlugin(Star):
     async def _pinned_profiles(
         self, event: AstrMessageEvent
     ) -> tuple[list[injection.MemoryView], dict[str, str]]:
-        """读出发送者的小本本档案与悄悄话档案，渲染成开头块里钉住的部分。
-
-        返回 (渲染视图, ref -> 注入时的内容摘要)；摘要用来检测快照之后
-        档案有没有被改过。
-        """
-        sender_id, _ = self._sender_identity(event)
+        """按当前发送者的精确文件名读取小本本主档案。"""
+        pin_key = self._pin_profile_key(event)
+        if not pin_key:
+            return [], {}
+        _, _, sender_id = pin_key
         name = f"user-{sender_id}.md"
-        if not sender_id or not memstore.is_primary_person_file(name):
+        store = self._notebook_scope(event)
+        content = await store.read(name)
+        if content is None:
             return [], {}
         umo = str(getattr(event, "unified_msg_origin", "") or "")
-        views: list[injection.MemoryView] = []
-        pinned: dict[str, str] = {}
-        current_session = origin.session_hash(umo)
-        now = time.time()
-        pairs: list[tuple[str, memstore.ScopeStore]] = [
-            (memstore.SCOPE_NOTEBOOK, self._notebook_scope(event)),
-            (memstore.SCOPE_WHISPER, self._whisper_scope(umo)),
-        ]
-        for label, store in pairs:
-            content = await store.read(name)
-            if content is None:
-                continue
-            view = injection.prepare_view(
-                f"{label}/{name}",
-                content,
-                memstore.parse_stamp(memstore.parse_memory(content).updated)
-                or store.mtime(name)
-                or 0.0,
-                current_session=current_session,
-                now=now,
-            )
-            views.append(view)
-            pinned[view.ref] = _content_sha1(content)
-        return views, pinned
+        view = injection.prepare_view(
+            f"{memstore.SCOPE_NOTEBOOK}/{name}",
+            content,
+            memstore.parse_stamp(memstore.parse_memory(content).updated)
+            or store.mtime(name)
+            or 0.0,
+            current_session=origin.session_hash(umo),
+            now=time.time(),
+        )
+        return [view], {view.ref: _content_sha1(content)}
 
     async def _note_pinned_usage(
         self, rt: RuntimeSession, event: AstrMessageEvent
     ) -> None:
-        """钉在开头块的档案每轮都算用到。
-
-        不记的话，长期稳定的档案 uses 一直是 0，遗忘扫描会把它们当成
-        "从未用过"移出在册，整理时也会被标成从未用到。
-        """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        by_store: dict[memstore.ScopeStore, list[str]] = {}
-        for ref in rt.index_pinned:
-            scope, _, file = ref.partition("/")
-            if scope == memstore.SCOPE_NOTEBOOK:
-                store = self._notebook_scope(event)
-            else:
-                store = self._whisper_scope(umo)
-            if store is not None and store.exists(file):
-                by_store.setdefault(store, []).append(file)
-        for store, names in by_store.items():
+        """只记录开头块实际发出的小本本人物档案。"""
+        names = [
+            ref.split("/", 1)[1]
+            for ref in rt.index_pinned
+            if ref.startswith(f"{memstore.SCOPE_NOTEBOOK}/")
+        ]
+        if names:
+            store = self._notebook_scope(event)
             await asyncio.to_thread(store.note_used, names)
 
     # ============================================================ 召回
@@ -1575,6 +1548,8 @@ class MemoryPodPlugin(Star):
         umo: str,
         query: str,
         rt: RuntimeSession | None = None,
+        *,
+        record_usage: bool = True,
     ) -> str | None:
         """挑出本轮相关的记忆，拼成召回块；失败只记日志。
 
@@ -1632,14 +1607,15 @@ class MemoryPodPlugin(Star):
             )
             # 被召回就算用到：使用统计是遗忘与整理的依据；快照后更新、本轮
             # 实际附上的档案同样算用到
-            for label, names in plan.used.items():
-                await asyncio.to_thread(stores[label].note_used, names)
-            for item in updates:
-                scope, _, file = item.ref.partition("/")
-                store = stores.get(scope)
-                if store is not None:
-                    await asyncio.to_thread(store.note_used, [file])
-            if rt is not None:
+            if record_usage:
+                for label, names in plan.used.items():
+                    await asyncio.to_thread(stores[label].note_used, names)
+                for item in updates:
+                    scope, _, file = item.ref.partition("/")
+                    store = stores.get(scope)
+                    if store is not None:
+                        await asyncio.to_thread(store.note_used, [file])
+            if record_usage and rt is not None:
                 # 本轮真正带全文的召回条目也算"模型看过这一版"；被单条上限
                 # 瘦身的条目只给了一部分，不能据此整篇重写（PLAN 3.8.4）
                 for section in plan.sections:
@@ -1689,9 +1665,7 @@ class MemoryPodPlugin(Star):
     ) -> None:
         """身份必选的人物档案被遗忘后，这个人又出现时先恢复再建开头块。
 
-        小本本档案在所有会话里按身份必选恢复；私聊里还要恢复当前这段
-        对话的悄悄话档案——它固定进开头块，不恢复就会从开头块消失
-        （PLAN 3.8.3：私聊时对方的小本本和悄悄话档案都放进开头块）。
+        小本本档案可用于开头块和召回。当前私聊的悄悄话档案仅用于独立召回。
         """
         if not self._forgetting_on():
             return
@@ -1713,9 +1687,8 @@ class MemoryPodPlugin(Star):
             whisper_name=f"user-{sender_id}.md" if private and sender_id else "",
             audit=await self._audit_context(event),
         )
-        for label in {label for label, _ in restored}:
-            key = memstore.safe_key(umo) if label == memstore.SCOPE_WHISPER else None
-            self.invalidate_scope(label, key)
+        if any(label == memstore.SCOPE_NOTEBOOK for label, _ in restored):
+            self.invalidate_scope(memstore.SCOPE_NOTEBOOK)
 
     async def _remember_identity(
         self,
@@ -2162,6 +2135,8 @@ class MemoryPodPlugin(Star):
     async def record_usage(self, event: AstrMessageEvent, resp: LLMResponse):
         """provider 返回真实用量时记下来，供 /mb_status 与上下文面板展示。"""
         try:
+            if self._is_handoff_review(event):
+                return
             umo = str(getattr(event, "unified_msg_origin", ""))
             rt = self._sessions.get(umo)
             if rt is None:
@@ -2620,52 +2595,34 @@ class MemoryPodPlugin(Star):
         files: list[str] | None = None,
         *,
         refresh_all: bool = False,
+        created: bool = False,
     ) -> None:
         """聊天工具改了记忆后，只作废必须作废的开头块快照。
 
-        留言板的改动要立刻送到所有会话（PLAN 3.9.2 第 5 条）。小本本和
-        悄悄话在对话中途由模型写入时不刷新快照：开头块要逐轮逐字不变才
-        能命中前缀缓存，新内容由召回带上（PLAN 3.8.1）。两个例外：
-        - agreement 是对机器人自己的要求，写入后要马上出现在开头块里
-          （PLAN 3.10.1 继承 3.9.1 第 5 条）：小本本的 agreement 所有会话
-          可见，作废全部快照；悄悄话的 agreement 只在这段对话里生效，
-          作废本会话的快照，否则要等到自然刷新（最多到第二天）；
-        - 删除或遗忘钉在开头块里的档案没有最新全文可附，继续注入旧内容
-          等于让用户删不掉；
-        - 日记文件名是开头块“今天/昨天日记文件”段的数据源（PLAN 3.13.5），
-          写完日记要马上重建，否则已有会话的“今天”那行会一直是旧的。
+        留言板、小本本的约定、自我设定和日历要及时刷新。新建主档案时，
+        只刷新当前有资格钉住该档案的私聊快照。
         """
         if scope == memstore.SCOPE_BOARD:
             self.invalidate_scope(scope)
             return
-        if scope == memstore.SCOPE_NOTEBOOK and any(
-            self_profile.is_self_name(name) for name in (files or [])
+        if scope != memstore.SCOPE_NOTEBOOK:
+            return
+        names = files or []
+        if refresh_all or any(
+            self_profile.is_self_name(name) or journal.is_journal_name(name)
+            for name in names
         ):
-            # self.md 常驻开头块：她自己改写后要马上生效，不能等自然刷新
-            #（PLAN 3.13.4）；改心情与近况不走这里，不会动开头块缓存。
             self.invalidate_scope(scope)
             return
-        if any(journal.is_journal_name(name) for name in (files or [])):
-            # 日记文件名出现在开头块或本会话索引里，写完/删完要马上重建
-            # 快照；小本本影响所有会话，悄悄话只影响本会话（PLAN 3.13.5）。
-            if scope == memstore.SCOPE_NOTEBOOK:
-                self.invalidate_scope(scope)
-                return
-            if scope == memstore.SCOPE_WHISPER:
-                umo = str(getattr(event, "unified_msg_origin", "") or "")
-                if umo:
-                    self._invalidate_index_cache(umo)
-                return
-        if refresh_all:
-            if scope == memstore.SCOPE_NOTEBOOK:
-                self.invalidate_scope(scope)
-                return
-            if scope == memstore.SCOPE_WHISPER:
-                umo = str(getattr(event, "unified_msg_origin", "") or "")
-                if umo:
-                    self._invalidate_index_cache(umo)
-                return
-        self._invalidate_pinned(scope, list(files or []))
+        if created:
+            platform = self._notebook_platform(event)
+            changed = set(names)
+            for rt in self._sessions.values():
+                if rt.index_pin_key:
+                    _, pin_platform, sender_id = rt.index_pin_key
+                    if pin_platform == platform and f"user-{sender_id}.md" in changed:
+                        rt.clear_index()
+        self._invalidate_pinned(scope, names)
 
     @staticmethod
     def _seen_digest(rt: RuntimeSession, scope: str, name: str) -> str:
@@ -2885,11 +2842,10 @@ class MemoryPodPlugin(Star):
             return self._failed_receipt(result)
         actual = result.changes[0][1]
         written = result.written.get(f"{scope}/{actual}", "")
-        # 留言板改动马上刷新所有会话；小本本的 agreement 也要马上对所有
-        # 会话生效，其余小本本/悄悄话写入不刷新快照
         new_type = memstore.effective_type(
             actual, memstore.parse_memory(written).type
         )
+        new_file = not existing
         self._refresh_after_tool_write(
             event,
             scope,
@@ -2898,8 +2854,8 @@ class MemoryPodPlugin(Star):
                 new_type == memstore.AGREEMENT_TYPE
                 or old_type == memstore.AGREEMENT_TYPE
             ),
+            created=new_file,
         )
-        new_file = not existing
         head = f"已写入 {scope}/{actual}（{'新建' if new_file else '整篇重写'}）"
         detail = result.messages[0] if result.messages else result.message
         lines = [head + "。" + detail]

@@ -23,9 +23,49 @@
     return JOURNAL_RE.test(String(name || ""));
   }
   function isJournalType(type) {
-    return String(type || "").toLowerCase() === "journal";
+    return String(type || "").trim().toLowerCase() === "journal";
   }
-  /** 编辑器的类型选项：小本本才有日记；编辑旧的悄悄话日记时保留它本来的类型 */
+  /** 只看文件头：metadata.type 优先于顶层 type，正文里的示例不算类型。 */
+  function rawMemoryType(text) {
+    const frontmatter = /^---\s*\n([\s\S]*?)\n---\s*/.exec(text || "");
+    if (!frontmatter) {
+      return "";
+    }
+    let inMetadata = false;
+    let top;
+    let nested;
+    const lines = frontmatter[1].split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const pair = /^(\s*)([^:]+):(.*)$/.exec(lines[i]);
+      if (!pair) {
+        continue;
+      }
+      const indent = pair[1].length;
+      const key = pair[2].trim().toLowerCase();
+      let value = pair[3].trim();
+      if (/^[>|][+-]?$/.test(value)) {
+        const parts = [];
+        while (i + 1 < lines.length && (!lines[i + 1].trim() || /^\s*/.exec(lines[i + 1])[0].length > indent)) {
+          i += 1;
+          if (lines[i].trim()) {
+            parts.push(lines[i].trim());
+          }
+        }
+        value = parts.join(" ");
+      }
+      value = value.replace(/^["']+|["']+$/g, "").toLowerCase();
+      if (!indent) {
+        inMetadata = key === "metadata" && !value;
+        if (key === "type" && top === undefined) {
+          top = value;
+        }
+      } else if (inMetadata && key === "type" && nested === undefined) {
+        nested = value;
+      }
+    }
+    return nested || top || "";
+  }
+  /** 编辑器的类型选项：只有小本本可选日记。 */
   function typesFor(r, current) {
     const types = r.scope === "notebook" ? TYPES.slice() : TYPES.filter(function (type) { return type !== "journal"; });
     if (current && types.indexOf(current) < 0) {
@@ -1915,21 +1955,29 @@
       return area;
     }
 
+    function editingWhisperJournal() {
+      return r.scope === "whisper" && !opts.isNew && (isJournalFile(base.file) || isJournalType(base.type));
+    }
+
     function fileField() {
-      const input = textInput("file", { class: "input mono", spellcheck: "false", placeholder: board ? "notice-20261111.md" : "user-123456.md", "data-autofocus": opts.isNew ? "" : null });
+      const fixed = editingWhisperJournal();
+      const input = textInput("file", { class: "input mono", spellcheck: "false", placeholder: board ? "notice-20261111.md" : "user-123456.md", readonly: fixed, "data-autofocus": opts.isNew ? "" : null });
       input.addEventListener("input", function () {
         fields.file.setError(personCheck() && cur.type === "person" ? personCheck() : "");
       });
-      fields.file = ui.field({ label: t("fieldFile"), input: input, hint: opts.isNew ? t("fieldFileHint") : t("fieldFileRenameHint"), required: true });
+      const hint = opts.isNew ? "fieldFileHint" : fixed ? "whisperJournalEditOnly" : "fieldFileRenameHint";
+      fields.file = ui.field({ label: t("fieldFile"), input: input, hint: t(hint), required: true });
       return fields.file.el;
     }
 
     function typeField() {
-      const hint = h("span", null, t("typeHint_" + cur.type));
+      const fixed = editingWhisperJournal();
+      const hint = h("span", null, fixed ? t("whisperJournalEditOnly") : t("typeHint_" + cur.type));
       const select = h(
         "select",
         {
           class: "input",
+          disabled: fixed,
           onchange: function (event) {
             cur.type = event.target.value;
             hint.textContent = t("typeHint_" + cur.type);
@@ -1937,7 +1985,7 @@
             touch();
           },
         },
-        typesFor(r, cur.type).map(function (type) {
+        (fixed ? ["journal"] : typesFor(r, cur.type)).map(function (type) {
           return h("option", { value: type, selected: cur.type === type }, t("type_" + type));
         })
       );
@@ -2040,15 +2088,17 @@
         return;
       }
       const name = normalizeName(cur.file);
-      // 日记只写在小本本（PLAN 3.13.5）：悄悄话与留言板里新建、改名或
-      // 原文写入日记都在前端先拦一次；后端同样会拒绝。
-      const rawJournal = st.mode === "raw" && /(^|\n)\s*type:\s*journal\s*($|\n)/i.test(cur.raw || "");
-      const formJournal = st.mode === "form" && isJournalType(cur.type);
-      if (r.scope !== "notebook" && (isJournalFile(name) || formJournal || rawJournal)) {
+      const renamed = !opts.isNew && name !== base.file;
+      const type = st.mode === "raw" ? rawMemoryType(cur.raw) : cur.type;
+      if (editingWhisperJournal()) {
+        if (renamed || (!isJournalType(type) && (st.mode !== "raw" || type !== rawMemoryType(base.raw)))) {
+          ui.toast(t("whisperJournalEditOnly"), "error");
+          return;
+        }
+      } else if (r.scope !== "notebook" && (isJournalFile(name) || isJournalType(type))) {
         ui.toast(t("journalOnlyNotebook"), "error");
         return;
       }
-      const renamed = !opts.isNew && name !== base.file;
       const before = opts.isNew ? "" : st.mode === "raw" ? base.raw : formText(board, base);
       const after = st.mode === "raw" ? cur.raw : formText(board, Object.assign({}, cur, { file: name }));
       const rows = MP.diff.diffLines(before, after);

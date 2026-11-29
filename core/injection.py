@@ -33,7 +33,6 @@ SELF_HEADING = "# 我自己"
 PROFILE_HEADING = "# 私聊人物档案"
 BOARD_HEADING = "# 留言板"
 NOTEBOOK_HEADING = "# 小本本索引"
-WHISPER_HEADING = "# 这段对话的悄悄话索引"
 # 今天与昨天的日记文件名（PLAN 3.13.5）：方便跨零点时她去读昨天的
 JOURNAL_HEADING = "# 日记文件"
 JOURNAL_TODAY_PREFIX = "今天："
@@ -300,12 +299,7 @@ def self_profile_text(content: str | None, limit: int = FILE_CHARS) -> str:
 
 
 def journal_files_text(today: list[str], yesterday: list[str]) -> str:
-    """开头块里的日记文件清单：今天、昨天各一行，只列文件名不读正文。
-
-    调用方传进来的条目带作用域前缀（如 ``小本本/journal-<日期>.md``）。
-    "今天""昨天"按日界算（PLAN 3.13.5）；两天都没有日记时返回空串，
-    开头块不出现空的日记段。
-    """
+    """只列小本本今天和昨天的日记文件名，不读正文。"""
     lines: list[str] = []
     if today:
         lines.append(JOURNAL_TODAY_PREFIX + JOURNAL_SEP.join(today))
@@ -317,22 +311,13 @@ def journal_files_text(today: list[str], yesterday: list[str]) -> str:
 def build_opening_block(
     board: str,
     notebook_index: str,
-    whisper_index: str,
     profiles: list[MemoryView] | None = None,
     now: float | None = None,
     whisper_status: str = "",
     self_profile: str = "",
     journal_files: str = "",
 ) -> str | None:
-    """拼开头块：自我设定、悄悄话状态、日记文件、留言板、索引、人物档案。
-
-    所有部分都是空时返回 None（不注入空块）。self_profile 是 self.md 的
-    正文，常驻私聊和群聊会话的开头块（PLAN 3.13.4）。
-    whisper_status 与 journal_files 都只由私聊传入，群聊留空；journal_files
-    是今天与昨天的日记文件清单（PLAN 3.13.5，这一轮范围只有私聊）。
-    留言板由 render_board_notices 渲染好传进来，本函数只负责分段与包裹
-    数据标记。
-    """
+    """拼开头块。私聊可传授权登记、小本本日记文件名和发送者档案。"""
     sections: list[str] = []
     if self_profile.strip():
         sections.append(f"{SELF_HEADING}\n{self_profile.strip()}")
@@ -344,8 +329,6 @@ def build_opening_block(
         sections.append(board.strip())
     if notebook_index.strip():
         sections.append(f"{NOTEBOOK_HEADING}\n{notebook_index.strip()}")
-    if whisper_index.strip():
-        sections.append(f"{WHISPER_HEADING}\n{whisper_index.strip()}")
     profile_text = render_profiles(profiles or [], now)
     if profile_text:
         sections.append(profile_text)

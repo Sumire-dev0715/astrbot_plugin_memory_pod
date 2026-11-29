@@ -165,7 +165,7 @@ def test_self_edit_in_group_refreshes_private_opening_snapshot(tmp_path):
 
 
 def test_group_opening_without_self_is_unchanged(tmp_path):
-    """没有 self.md 时群聊开头块照旧：只有留言板、索引与这个群的悄悄话。"""
+    """没有 self.md 时群聊开头块只有留言板和小本本索引。"""
     plugin = make_plugin(tmp_path)
     group = group_event()
     run(
@@ -190,10 +190,10 @@ def test_group_opening_without_self_is_unchanged(tmp_path):
     prefix = f"{pkg_prompts.INDEX_BLOCK_OPEN}\n{pkg_prompts.DATA_NOTICE}\n\n"
     assert block.startswith(prefix)
     assert block.endswith(pkg_prompts.INDEX_BLOCK_CLOSE)
-    # 与改造前一样的几段：留言板全文、小本本索引、这个群自己的悄悄话索引
+    # 留言板全文和小本本索引
     assert "# 留言板" in block and "合成告示" in block
     assert "# 小本本索引" in block and "note.md — 备忘" in block
-    assert "# 这段对话的悄悄话索引" in block and "g.md — 群备忘" in block
+    assert "# 这段对话的悄悄话索引" not in block and "g.md" not in block
     assert "# 日记文件" not in block
     assert "状态：" not in block
 

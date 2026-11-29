@@ -166,14 +166,12 @@ def _index_shell(injection_mod, prompts) -> int:
     block = injection_mod.build_opening_block(
         "X",
         "Y",
-        "Z",
-        [],
         now=0.0,
         whisper_status=status,
         self_profile="W",
         journal_files="J",
     )
-    shell = len(block) - 5  # 五个占位正文
+    shell = len(block) - 4  # 四个占位正文
     # 留言板标题与标题后换行；超限提示与提示后换行
     shell += len(injection_mod.BOARD_HEADING) + 1
     shell += len("其余告示只列标题，需要时用 memory_read 读取：") + 1

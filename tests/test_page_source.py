@@ -684,10 +684,11 @@ def test_tidy_timeout_is_selectable_in_the_page():
 
 
 def test_page_blocks_journal_outside_notebook():
-    """管理页前后端都拦：悄悄话里不能新建/改写日记，日记不能移到悄悄话。"""
+    """管理页前后端都拦：悄悄话日记只能原地编辑，日记不能移到悄悄话。"""
     memory = _strip_comments(_page("memory.js"))
     assert 'r.scope === "notebook" ? TYPES.slice()' in memory
-    assert "isJournalFile(name) || formJournal || rawJournal" in memory
+    assert "isJournalFile(name) || isJournalType(type)" in memory
+    assert "editingWhisperJournal()" in memory
     assert "isJournalFile(name) || (row && isJournalType(row.type))" in memory
     assert 't("journalOnlyNotebook")' in memory
 

@@ -198,8 +198,7 @@ def test_group_opening_block_has_no_whisper_status(tmp_path):
     grant(plugin, STATE_NONE)
     run(whisper(plugin, group).write("g.md", thing("g", body="群里的内容")))
     block = run(plugin._index_block(main.RuntimeSession(), group))
-    assert block is not None
-    assert "状态：" not in block
+    assert block is None
 
     private = private_event()
     block = run(plugin._index_block(main.RuntimeSession(), private))
@@ -229,8 +228,8 @@ def test_private_opening_block_states_and_refresh(tmp_path):
     assert "状态：无" in third and third != second
 
 
-def test_readonly_still_reads_recalls_and_pins_opening(tmp_path):
-    """只读时 memory_read、召回与开头块索引照旧。"""
+def test_readonly_still_reads_and_recalls_independently(tmp_path):
+    """只读时保留显式读取与召回，开头块只显示授权。"""
     plugin = make_plugin(tmp_path)
     event = private_event()
     store = whisper(plugin, event)
@@ -247,7 +246,7 @@ def test_readonly_still_reads_recalls_and_pins_opening(tmp_path):
     )
     rt = main.RuntimeSession()
     opening = run(plugin._index_block(rt, event))
-    assert "health.md" in opening and "状态：只读" in opening
+    assert "health.md" not in opening and "状态：只读" in opening
     recall_block = run(
         plugin._recall_message(event, event.unified_msg_origin, "睡得不好", rt)
     )
@@ -467,8 +466,8 @@ def test_journal_md_and_undated_journal_are_refused_in_whisper(tmp_path):
     assert "续写" not in run(store.read("diary.md"))
 
 
-def test_deleting_whisper_journal_refreshes_opening_snapshot(tmp_path):
-    """删掉旧悄悄话日记后，同一会话的开头块快照要重建，不能留着已删的行。"""
+def test_deleting_whisper_journal_does_not_change_opening_snapshot(tmp_path):
+    """旧悄悄话日记始终不进入开头块，删除也不必重建快照。"""
     plugin = make_plugin(tmp_path)
     event = group_event()
     grant(plugin, STATE_ON)
@@ -481,7 +480,7 @@ def test_deleting_whisper_journal_refreshes_opening_snapshot(tmp_path):
     )
     rt = run(plugin._runtime(event.unified_msg_origin))
     opening = run(plugin._index_block(rt, event)) or ""
-    assert "journal-2026-11-27.md" in opening
+    assert "journal-2026-11-27.md" not in opening
     receipt = run(
         plugin.memory_delete(
             event, "whisper", "journal-2026-11-27.md", "清理旧日记"
@@ -489,9 +488,9 @@ def test_deleting_whisper_journal_refreshes_opening_snapshot(tmp_path):
     )
     assert "已删除" in receipt
     after = run(plugin._index_block(rt, event)) or ""
-    assert "journal-2026-11-27.md" not in after
+    assert rt.index_loaded and after == opening
 
-    # 无日期的 type=journal 删除同样要刷新快照
+    # 无日期的 type=journal 同样不进开头块
     run(
         store.write(
             "diary.md",
@@ -499,7 +498,7 @@ def test_deleting_whisper_journal_refreshes_opening_snapshot(tmp_path):
         )
     )
     rt.clear_index()
-    assert "diary.md" in (run(plugin._index_block(rt, event)) or "")
+    assert "diary.md" not in (run(plugin._index_block(rt, event)) or "")
     assert "已删除" in run(
         plugin.memory_delete(event, "whisper", "diary.md", "清理旧日记")
     )

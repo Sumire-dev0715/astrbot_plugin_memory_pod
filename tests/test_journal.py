@@ -657,7 +657,7 @@ def test_opening_block_lists_today_and_yesterday_journals():
         ["小本本/journal-2026-11-26.md"],
     )
     block = injection.build_opening_block(
-        "", "", "", [], journal_files=files
+        "", "", journal_files=files
     )
     assert block is not None
     assert "# 日记文件" in block

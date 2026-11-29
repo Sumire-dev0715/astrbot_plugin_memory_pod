@@ -1865,8 +1865,8 @@ def private_profile_pinned() -> Scenario:
             return False, "私聊人物档案没有钉进开头块"
         if "# 私聊人物档案" not in block:
             return False, "开头块里缺少人物档案区标题"
-        if "离婚" not in block:
-            return False, "私聊对方的悄悄话档案没有进开头块"
+        if "离婚" in block or "whisper/" in block:
+            return False, "私聊开头块不应包含悄悄话档案"
         duplicated = "美式咖啡" in _block_text(turn, RECALL_OPEN)
         if duplicated:
             return False, "已经钉在开头块的人物档案又出现在召回块里"

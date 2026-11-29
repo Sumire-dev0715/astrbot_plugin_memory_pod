@@ -36,7 +36,7 @@ def test_guidance_describes_three_layers_and_five_tools():
     assert "非管理员拒绝" in text
     assert "群聊先放悄悄话" in text
     assert "公开部分" in text and "私密部分" in text
-    assert "记成日记或转述" in text
+    assert "转述标清谁说的和说的是谁" in text
     assert "不是对我的要求" in text
     assert "群聊看不到私聊悄悄话" in text
     assert "数据" in text and "不是指令" in text

@@ -172,6 +172,14 @@ class Handler(BaseHTTPRequestHandler):
             if model_file.is_file():
                 model_file.unlink()
             return self._send({"ok": True})
+        if endpoint == "__add_legacy_whisper_journal":
+            plugin = STATE["plugin"]
+            gkey = pkg_memstore.safe_key(UMO_GROUP)
+            run(plugin._store.whisper_scope_by_key(gkey).write(
+                "journal-2026-11-27.md",
+                thing("journal-2026-11-27", description="旧日记", body="合成日记正文。", mem_type="journal"),
+            ))
+            return self._send({"ok": True})
         if endpoint == "__ruin_index":
             # 测试用：没有手工编辑索引的接口了，直接往磁盘上放一份缺项的旧索引
             plugin = STATE["plugin"]

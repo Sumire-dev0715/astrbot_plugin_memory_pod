@@ -867,13 +867,16 @@ class MemoryDashboard:
             elif current_doc is not None:
                 expires = current_doc.expires
 
-        if _text(body.get("mode")).strip().lower() == "raw":
+        raw = _text(body.get("mode")).strip().lower() == "raw"
+        requested_type = _text(body.get("type")).strip().lower()
+        if raw:
             content = _text(body.get("content"))
+            requested_type = memstore.parse_memory(content).type
             if scope == SCOPE_BOARD:
                 # 留言板没有类型：管理员原文里残留的 type 行也去掉
                 content = memstore.strip_frontmatter_type(content)
             if is_self_series:
-                raw_type = memstore.parse_memory(content).type
+                raw_type = requested_type
                 if raw_type and raw_type != self_profile.SELF_TYPE:
                     label = (
                         self_profile.SELF_FILENAME if is_self else name
@@ -887,7 +890,7 @@ class MemoryDashboard:
                 # 留言板没有类型，表单里的类型值一律忽略（PLAN 3.10.1）
                 mem_type = ""
             else:
-                mem_type = _text(body.get("type")).strip().lower()
+                mem_type = requested_type
                 if is_self_series:
                     # self.md 与 self-*.md 固定 type=note；表单里选了别的也不落盘
                     mem_type = self_profile.SELF_TYPE
@@ -918,10 +921,22 @@ class MemoryDashboard:
                 raise ApiError(problem)
         if not content.strip():
             raise ApiError("内容不能为空")
-        # 日记只写在小本本（PLAN 3.13.5）：表单与原文两种模式都拦，
-        # 悄悄话、留言板里新建或改写成日记一律拒绝。
-        if scope != SCOPE_NOTEBOOK and journal.is_journal(
-            name, memstore.parse_memory(content).type
+        # 管理页只允许原地编辑已有的悄悄话日记。日期文件名也能标识旧日记，
+        # 允许表单补成标准 journal 类型，或让原文保留旧文件的类型声明。
+        editing_whisper_journal = False
+        if scope == SCOPE_WHISPER:
+            old_type = current_doc.type if current_doc is not None else ""
+            was_journal = current_doc is not None and journal.is_journal(
+                (old or name).lower(), old_type
+            )
+            if was_journal or journal.is_journal(name.lower(), requested_type):
+                if not was_journal or old != name:
+                    raise ApiError(writer.JOURNAL_SCOPE_RECEIPT)
+                if requested_type not in (journal.JOURNAL_TYPE, old_type):
+                    raise ApiError("悄悄话中的已有日记只能原地编辑，不能更改类型")
+                editing_whisper_journal = True
+        elif scope == SCOPE_BOARD and journal.is_journal(
+            name, requested_type if raw else ""
         ):
             raise ApiError(writer.JOURNAL_SCOPE_RECEIPT)
         # 留言板每条告示都必须带署名（PLAN 3.8.3）
@@ -958,6 +973,7 @@ class MemoryDashboard:
             content,
             actor=history.ACTOR_WEBUI,
             previous=current_content if renaming else None,
+            expected_current=current_content if editing_whisper_journal else None,
         )
         if not report.ok:
             raise ApiError(report.message)

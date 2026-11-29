@@ -980,8 +980,11 @@ class ScopeStore:
         audit: history.AuditContext | None = None,
         previous: str | None = None,
         enforce_limits: bool = True,
+        expected_current: str | None = None,
     ) -> WriteReport:
         """写入记忆文件并自动同步索引行（钩子取自 frontmatter description）。
+
+        expected_current 指定仅当在册原文仍与校验时一致才可写入，在锁内检查。
 
         source 是本次写入的来源 ID（通常是当前发送者），并入文件的 source 戳；
         actor 是这次变更的执行者（聊天工具记平台 ID），写进审计；origin_record
@@ -1019,6 +1022,8 @@ class ScopeStore:
                 return WriteReport(
                     False, f"读取 {name} 的现有内容失败，未写入：{exc}"
                 )
+            if expected_current is not None and active != expected_current:
+                return WriteReport(False, "这个文件在你编辑期间被修改或删除，请刷新后再改")
             return await self._commit(
                 name,
                 path,
