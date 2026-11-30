@@ -36,6 +36,7 @@ from . import (
     now as now_state,
     prompts,
     registry,
+    runtime,
     self_profile,
     whisper_state,
     writer,
@@ -222,7 +223,7 @@ def _refresh_after_tool_write(
                 _, pin_platform, sender_id = rt.index_pin_key
                 if pin_platform == platform and f"user-{sender_id}.md" in changed:
                     rt.clear_index()
-    plugin._invalidate_pinned(scope, names)
+    runtime.invalidate_pinned(plugin, scope, names)
 
 
 def _seen_digest(rt: "RuntimeSession", scope: str, name: str) -> str:

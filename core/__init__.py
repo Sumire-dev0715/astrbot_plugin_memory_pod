@@ -14,6 +14,7 @@
     injection.py     —— 注入视图：去 frontmatter、头尾瘦身、标题与档案区
     injection_flow.py —— 请求前注入编排：开头块、召回、近况与提醒
     session_view.py  —— 会话运行时：开头块快照、刷新条件与 LRU 表
+    runtime.py       —— 运行态支撑：会话统计落盘、快照作废与后台清理
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘
     whisper_state.py —— 悄悄话按人授权：开 / 只读 / 无与一次性迁移
 """

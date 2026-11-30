@@ -44,6 +44,7 @@ from . import (
     prompts,
     recall,
     reminder,
+    runtime,
     self_profile,
     session_view,
     tokens,
@@ -80,7 +81,7 @@ async def process_request(
     rt = RuntimeSession() if handoff else await plugin._runtime(umo)
     now = time.time()
     if not handoff and plugin._touch_registry(event, umo):
-        await plugin._flush_registry()
+        await runtime.flush_registry(plugin)
     # 只读地看一眼 AstrBot 交给我们的历史：插件不改写 req.contexts
     contexts = [m for m in (req.contexts or []) if isinstance(m, dict)]
 

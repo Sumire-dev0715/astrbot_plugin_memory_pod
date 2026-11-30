@@ -61,6 +61,7 @@ from .core import (
     prompts,
     recall,
     registry,
+    runtime,
     self_profile,
     session_view,
     tidy,
@@ -271,154 +272,30 @@ class MemoryPodPlugin(Star):
     # ============================================================ 会话运行时
 
     async def _runtime(self, umo: str) -> RuntimeSession:
-        rt = session_view.get_session(self._sessions, umo)
-        if rt is not None:
-            return rt
-        rt = RuntimeSession()
-        stats = await self.load_stats_for_key(memstore.safe_key(umo))
-        if stats is not None:
-            rt.stats = stats
-        session_view.store_session(self._sessions, umo, rt)
-        return rt
-
-    def _invalidate_index_cache(self, umo: str | None) -> None:
-        """作废索引快照，下次请求从磁盘重读。umo 为 None 时作废全部会话
-        （留言板与小本本的变更对所有会话可见）。"""
-        if umo is None:
-            targets = list(self._sessions.values())
-        else:
-            rt = self._sessions.get(umo)
-            targets = [rt] if rt is not None else []
-        for rt in targets:
-            rt.clear_index()
-
-    def _invalidate_pinned(self, scope: str, files: list[str]) -> None:
-        """档案被删除或移入遗忘后，作废把它钉在开头块的快照。
-
-        普通修改不走这里：主流程要把最新内容附在本轮召回块里并注明，
-        直到下次快照刷新；删除/遗忘没有最新全文可附，继续注入旧内容
-        等于让用户删不掉。
-        """
-        refs = {f"{scope}/{file}" for file in files if file}
-        if not refs:
-            return
-        for rt in self._sessions.values():
-            if refs & set(rt.index_pinned):
-                rt.clear_index()
+        return await runtime.get_runtime(self, umo)
 
     def runtime_for_key(self, key: str) -> tuple[str, RuntimeSession] | None:
-        """按会话目录名找到已加载的运行时（WebUI 改动后同步内存态用）。"""
-        for umo, rt in self._sessions.items():
-            if memstore.safe_key(umo) == key:
-                return umo, rt
-        return None
+        return runtime.runtime_for_key(self, key)
 
     def invalidate_scope(self, scope: str, key: str | None = None) -> None:
-        """管理页改动记忆后作废相应的开头块快照。
-
-        留言板与小本本对所有会话可见，作废全部快照；悄悄话只作废对应会话。
-        属于其他会话的悄悄话不对应任何运行时，也就不需要作废。
-        """
-        if scope in (memstore.SCOPE_BOARD, memstore.SCOPE_NOTEBOOK):
-            self._invalidate_index_cache(None)
-            return
-        if scope == memstore.SCOPE_WHISPER and key:
-            found = self.runtime_for_key(key)
-            if found is not None:
-                self._invalidate_index_cache(found[0])
+        runtime.invalidate_scope(self, scope, key)
 
     def stats_path_for_key(self, key: str) -> Path:
-        return self._state_dir / "context" / f"{key}.json"
-
-    def _stats_path(self, umo: str) -> Path:
-        return self.stats_path_for_key(memstore.safe_key(umo))
-
-    async def load_stats_file(
-        self, path: Path
-    ) -> context_stats.ContextStats | None:
-        """读取一个会话的上下文统计；没有或损坏时返回 None（不影响对话）。"""
-        try:
-            if path.is_file():
-                raw = await asyncio.to_thread(path.read_text, "utf-8")
-                return context_stats.ContextStats.from_dict(json.loads(raw))
-        except (OSError, ValueError) as exc:
-            logger.warning(LOG_PREFIX + f"读取上下文统计失败（{path.name}）：{exc}")
-        return None
+        return runtime.stats_path_for_key(self, key)
 
     async def load_stats_for_key(
         self, key: str
     ) -> context_stats.ContextStats | None:
-        return await self.load_stats_file(self.stats_path_for_key(key))
+        return await runtime.load_stats_for_key(self, key)
 
     async def _save_stats(self, umo: str) -> None:
-        rt = self._sessions.get(umo)
-        if rt is not None:
-            await self.save_stats_file(self._stats_path(umo), rt.stats)
-
-    async def save_stats_file(
-        self, path: Path, stats: context_stats.ContextStats
-    ) -> None:
-
-        def _write() -> None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(
-                json.dumps(stats.to_dict(), ensure_ascii=False), encoding="utf-8"
-            )
-            tmp.replace(path)
-
-        try:
-            await asyncio.to_thread(_write)
-        except OSError as exc:
-            logger.warning(LOG_PREFIX + f"持久化上下文统计失败（{path.name}）：{exc}")
-
-    def _spawn(self, coro, desc: str):
-        """启动后台任务并保留引用（插件卸载时统一取消）。"""
-        task = asyncio.create_task(coro, name=f"memory_pod:{desc}")
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return task
+        await runtime.save_stats(self, umo)
 
     def _schedule_history_cleanup(self) -> None:
-        """每 6 小时在后台清理一次各作用域的历史与回收站。
-
-        ScopeStore 自己也会按间隔兜住，所以即便这里偶尔多调度一次，
-        每个作用域最多还是每 6 小时清一次；清理全程在工作线程里。
-        """
-        # 配置页里改过保留期时，已缓存的作用域也跟着生效
-        self._store.set_retention(
-            self._int("history_keep_days", history.DEFAULT_KEEP_DAYS),
-            self._int("trash_keep_days", history.DEFAULT_KEEP_DAYS),
-        )
-        now = time.time()
-        if now - self._history_cleanup_at < history.CLEANUP_INTERVAL:
-            return
-        self._history_cleanup_at = now
-        self._spawn(self._cleanup_history(now), "history-cleanup")
-
-    async def _cleanup_history(self, now: float) -> None:
-        try:
-            # 作用域对象在事件循环里取好再进线程：同一目录只能有一个实例
-            scopes = self._store.scopes_for_cleanup()
-            await asyncio.to_thread(self._store.cleanup_history, now, scopes)
-        except Exception:  # noqa: BLE001 - 清理失败不能影响对话
-            logger.warning(LOG_PREFIX + "历史与回收站清理失败", exc_info=True)
+        runtime.schedule_history_cleanup(self)
 
     def _touch_registry(self, event: AstrMessageEvent, umo: str) -> bool:
-        """登记会话活跃；返回是否需要落盘。登记失败不影响请求。"""
-        try:
-            return self._registry.touch(
-                memstore.safe_key(umo), umo, self._session_label(event)
-            )
-        except Exception:  # noqa: BLE001
-            logger.debug(LOG_PREFIX + "会话登记失败", exc_info=True)
-            return False
-
-    async def _flush_registry(self) -> None:
-        try:
-            await asyncio.to_thread(self._registry.flush)
-        except OSError as exc:
-            logger.warning(LOG_PREFIX + f"会话登记簿写盘失败：{exc}")
+        return runtime.touch_registry(self, event, umo)
 
     # ============================================================ 身份与作用域
 
@@ -844,7 +721,7 @@ class MemoryPodPlugin(Star):
             return
         for _, _, store in due:
             self._last_sweep[store.root] = now
-        self._spawn(self._forget_sweep(due, now), f"forget:{umo}")
+        runtime.spawn(self, self._forget_sweep(due, now), f"forget:{umo}")
 
     async def _forget_sweep(
         self, targets: list[tuple[str, str, memstore.ScopeStore]], now: float
@@ -868,7 +745,7 @@ class MemoryPodPlugin(Star):
             )
             self.invalidate_scope(scope, key or None)
             # 钉在私聊开头块的档案要单独作废，否则遗忘后还继续注入。
-            self._invalidate_pinned(scope, forgotten)
+            runtime.invalidate_pinned(self, scope, forgotten)
         return total
 
     # ============================================================ 角色判定
@@ -1649,4 +1526,4 @@ class MemoryPodPlugin(Star):
             task.cancel()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
-        await self._flush_registry()
+        await runtime.flush_registry(self)
