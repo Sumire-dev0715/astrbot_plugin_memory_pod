@@ -52,6 +52,7 @@ from .core import (
     context_stats,
     expiry,
     history,
+    identity,
     injection,
     insights,
     journal,
@@ -522,25 +523,13 @@ class MemoryPodPlugin(Star):
     @staticmethod
     def _sender_identity(event: AstrMessageEvent) -> tuple[str, str]:
         """当前发送者的 (数字 ID, 昵称)。ID 不可伪造，昵称仅作附注。"""
-        sender_id = ""
-        try:
-            sender_id = str(event.get_sender_id() or "").strip()
-        except Exception:  # noqa: BLE001
-            pass
-        name = ""
-        try:
-            name = str(event.get_sender_name() or "").strip()
-        except Exception:  # noqa: BLE001
-            pass
-        return sender_id, name
+        info = identity.parse_event_identity(event)
+        return info.sender_id, info.sender_name
 
     @staticmethod
     def _event_actor(event: AstrMessageEvent) -> str:
         """审计里的 actor：工具调用记当前事件的平台 ID。"""
-        try:
-            return str(event.get_platform_id() or "").strip()
-        except Exception:  # noqa: BLE001
-            return ""
+        return identity.parse_event_identity(event).platform_id
 
     def _origin_for(self, event: AstrMessageEvent) -> origin.Origin | None:
         """这次工具写入的来源记录（PLAN 3.9.1 第 1 条）。
@@ -549,33 +538,33 @@ class MemoryPodPlugin(Star):
         再去掉方括号、尖括号这类可能冒充格式的字符。只记会话键的短哈希，
         群号与群名不进记忆文件。
         """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        sender_id, sender_name = self._sender_identity(event)
-        qq_name, group_card, is_group = self._sender_raw_fields(event)
-        if is_group:
+        info = identity.parse_event_identity(event)
+        if info.is_group_message:
             kind = origin.KIND_GROUP
+        elif info.session_type == registry.KIND_GROUP:
+            kind = origin.KIND_GROUP
+        elif info.session_type == registry.KIND_PRIVATE:
+            kind = origin.KIND_PRIVATE
         else:
-            _, session_kind, _ = registry.parse_umo(umo)
-            if session_kind == registry.KIND_GROUP:
-                kind = origin.KIND_GROUP
-            elif session_kind == registry.KIND_PRIVATE:
-                kind = origin.KIND_PRIVATE
-            else:
-                # 既不是群聊也不是私聊（OtherMessage 或格式不符的 UMO）：
-                # 规格只允许写"群聊/私聊"，宁可不记来源，也不说错来源
-                return None
-        name = sender_name
-        if qq_name is not None:
-            name = (group_card or "").strip() or (qq_name or "").strip() or sender_name
+            # 既不是群聊也不是私聊（OtherMessage 或格式不符的 UMO）：
+            # 规格只允许写"群聊/私聊"，宁可不记来源，也不说错来源
+            return None
+        name = info.sender_name
+        if info.qq_name is not None:
+            name = (
+                (info.group_card or "").strip()
+                or (info.qq_name or "").strip()
+                or info.sender_name
+            )
         display = prompts.clean_origin_name(name)
-        if not umo or (not sender_id and not display):
+        if not info.umo or (not info.sender_id and not display):
             return None
         return origin.Origin(
             kind=kind,
-            speaker=sender_id,
+            speaker=info.sender_id,
             name=display,
             ts=time.time(),
-            session=origin.session_hash(umo),
+            session=origin.session_hash(info.umo),
         )
 
     async def _audit_context(self, event: AstrMessageEvent) -> history.AuditContext:
@@ -609,40 +598,13 @@ class MemoryPodPlugin(Star):
     def _sender_raw_fields(
         event: AstrMessageEvent,
     ) -> tuple[str | None, str | None, bool]:
-        """从平台原始事件提取 (QQ昵称, 群名片, 是否群聊)。
+        """从平台原始事件提取 (QQ昵称, 群名片, 是否群聊)；兼容分支在 core.identity。"""
+        return identity.sender_raw_fields(event)
 
-        OneBot（aiocqhttp）的 sender.nickname 是 QQ 昵称、sender.card 是
-        群名片；AstrBot 的 MessageMember 只保留了"群名片优先"的单一名称，
-        所以这两个字段必须从 raw_message 里取。取不到时返回 (None, None, …)，
-        标注退化为通用的 名称｜ID 形式。
-        """
-        msg_obj = getattr(event, "message_obj", None)
-        is_group = bool(getattr(msg_obj, "group_id", "") or "")
-        raw = getattr(msg_obj, "raw_message", None)
-        raw_sender = None
-        if isinstance(raw, dict):
-            raw_sender = raw.get("sender")
-        if raw_sender is None:
-            raw_sender = getattr(raw, "sender", None)
-        if isinstance(raw_sender, dict) and (
-            "nickname" in raw_sender or "card" in raw_sender
-        ):
-            qq_name = str(raw_sender.get("nickname") or "")
-            group_card = str(raw_sender.get("card") or "")
-            return qq_name, group_card, is_group
-        return None, None, is_group
-
-    @classmethod
-    def _session_label(cls, event: AstrMessageEvent) -> str:
+    @staticmethod
+    def _session_label(event: AstrMessageEvent) -> str:
         """会话的可读名称：群聊取平台提供的群名，私聊取对方昵称。"""
-        msg_obj = getattr(event, "message_obj", None)
-        group = getattr(msg_obj, "group", None)
-        group_name = str(getattr(group, "group_name", "") or "").strip()
-        if group_name and group_name.upper() != "N/A":
-            return group_name
-        if getattr(msg_obj, "group_id", ""):
-            return ""
-        return cls._sender_identity(event)[1]
+        return identity.session_label(event)
 
     @staticmethod
     def _mentioned_ids(event: AstrMessageEvent) -> list[str]:
@@ -702,27 +664,17 @@ class MemoryPodPlugin(Star):
 
     @staticmethod
     def _platform_of(umo: str) -> str:
-        platform, _, _ = registry.parse_umo(umo)
-        return platform or str(umo or "").split(":", 1)[0] or "unknown"
+        return identity.platform_of(umo)
 
     @staticmethod
     def _is_private_event(event: AstrMessageEvent) -> bool:
         """当前事件是不是私聊；群聊与其他会话类型都返回 False。"""
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        _, kind, _ = registry.parse_umo(umo)
-        return kind == registry.KIND_PRIVATE
+        return identity.is_private_event(event)
 
     @staticmethod
     def _is_chat_event(event: AstrMessageEvent) -> bool:
-        """当前事件是不是私聊或群聊。
-
-        self.md 只按用户 2026-11-27 的决定进这两种会话的开头块；
-        OtherMessage（如 KOOK 的广播频道）和认不出来源的会话不注入，
-        免得把私密设定放进范围不明的地方。
-        """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        _, kind, _ = registry.parse_umo(umo)
-        return kind in (registry.KIND_PRIVATE, registry.KIND_GROUP)
+        """当前事件是不是私聊或群聊；判断与注释在 core.identity。"""
+        return identity.is_chat_event(event)
 
     @staticmethod
     def _self_file_name(store: memstore.ScopeStore) -> str:
@@ -746,9 +698,7 @@ class MemoryPodPlugin(Star):
 
         platform_id 取不到时退回 UMO 前缀；AstrBot 正常构造时两者一致。
         """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        platform = self._event_actor(event) or self._platform_of(umo)
-        return self._store.notebook_scope(platform)
+        return self._store.notebook_scope(self._notebook_platform(event))
 
     def _whisper_scope(self, umo: str) -> memstore.ScopeStore:
         """当前这段对话的悄悄话；目录名是会话目录名（safe_key(UMO)）。"""
@@ -822,13 +772,13 @@ class MemoryPodPlugin(Star):
         也不能在身份不明时把私密内容写进某段悄悄话。
         """
         umo = str(getattr(event, "unified_msg_origin", "") or "")
-        platform, kind, target = registry.parse_umo(umo)
-        if kind == registry.KIND_GROUP:
+        info = identity.parse_event_identity(event)
+        platform = info.umo_platform or identity.platform_of(umo)
+        target = info.session_target
+        if info.is_group:
             return ""
-        if kind != registry.KIND_PRIVATE:
+        if not info.is_private:
             return whisper_state.STATE_NONE
-        if not platform:
-            platform = self._platform_of(umo)
         state = self._whisper_grants.state(platform, target)
         if (
             not migrate_legacy
@@ -1126,8 +1076,8 @@ class MemoryPodPlugin(Star):
 
     def _notebook_platform(self, event: AstrMessageEvent) -> str:
         """日记与提醒按机器人（平台 ID）分开；与 _notebook_scope 同一个键。"""
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        return self._event_actor(event) or self._platform_of(umo)
+        info = identity.parse_event_identity(event)
+        return info.platform_id or identity.platform_of(info.umo)
 
     async def _journal_written(self, platform: str, day: date) -> bool:
         """这一天的日记文件是否已经写在小本本里。
@@ -1208,15 +1158,15 @@ class MemoryPodPlugin(Star):
         prompt = str(req.prompt or "")
         if not prompt:
             return
-        sender_id, sender_name = self._sender_identity(event)
-        if not sender_id:
+        info = identity.parse_event_identity(event)
+        if not info.sender_id:
             # 没有可信身份也要清洗正文，伪造的块标签不能冒充插件提醒
             req.prompt = prompts.neutralize_forgery(prompt)
             return
-        qq_name, group_card, is_group = self._sender_raw_fields(event)
+        qq_name, group_card, is_group = identity.sender_raw_fields(event)
         tag = prompts.build_sender_tag(
-            sender_id,
-            display_name=sender_name,
+            info.sender_id,
+            display_name=info.sender_name,
             qq_name=qq_name,
             group_card=group_card,
             is_group=is_group,
@@ -1456,17 +1406,15 @@ class MemoryPodPlugin(Star):
         私聊里发送者的档案固定进开头块，不再每轮召回；群聊里不钉任何
         人的档案。
         """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        _, kind, _ = registry.parse_umo(umo)
-        if kind != registry.KIND_PRIVATE:
+        info = identity.parse_event_identity(event)
+        if not info.is_private:
             return ()
-        sender_id, _ = self._sender_identity(event)
-        if not sender_id or not memstore.is_primary_person_file(
-            f"user-{sender_id}.md"
+        if not info.sender_id or not memstore.is_primary_person_file(
+            f"user-{info.sender_id}.md"
         ):
             return ()
-        platform = self._event_actor(event) or self._platform_of(umo)
-        return ("pin", platform, sender_id)
+        platform = info.platform_id or identity.platform_of(info.umo)
+        return ("pin", platform, info.sender_id)
 
     async def _pinned_profiles(
         self, event: AstrMessageEvent

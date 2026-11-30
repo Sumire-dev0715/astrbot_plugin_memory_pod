@@ -8,6 +8,7 @@
     reminder.py      —— 写记忆提醒：每 N 轮与截断/压缩前的判断和文本
     memstore.py      —— 文件式记忆库：作用域、索引、截断、写入守门
     history.py       —— 自动历史、回收站与审计
+    identity.py      —— 事件身份解析：平台、发送者、会话类型与 UMO 前缀
     insights.py      —— 小节替换、搜索排序与片段、悬空链接与长文件提醒
     prompts.py       —— 注入块、system prompt 规范
     injection.py     —— 注入视图：去 frontmatter、头尾瘦身、标题与档案区
