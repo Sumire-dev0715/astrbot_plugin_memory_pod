@@ -46,8 +46,10 @@ import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import tzinfo
+from datetime import date, tzinfo
 from pathlib import Path
+from stat import S_ISREG
+from typing import TextIO
 
 from . import expiry, history, index_view, insights, journal, self_profile
 from . import origin as origin_mod
@@ -819,16 +821,12 @@ class ScopeStore:
     def _resolve(self, name: str) -> Path | None:
         """把记忆文件名解析为作用域内的绝对路径；非法则返回 None。"""
         name = (name or "").strip().lstrip("/")
-        if not name:
+        if not self.is_valid_name(name):
             return None
-        if not name.endswith(MEMORY_FILE_SUFFIX):
-            return None
-        if not _SAFE_NAME_RE.match(name):
-            return None
-        path = (self.root / name).resolve()
         try:
+            path = (self.root / name).resolve()
             path.relative_to(self.root.resolve())
-        except ValueError:
+        except (OSError, RuntimeError, ValueError):
             return None
         return path
 
@@ -1791,16 +1789,23 @@ class ScopeStore:
             if p.is_file() and self.is_valid_name(p.name) and p.name != INDEX_FILENAME
         )
 
-    def has_forgotten(self, name: str) -> bool:
-        name = (name or "").strip()
-        return self.is_valid_name(name) and self._forgotten_path(name).is_file()
-
-    async def read_forgotten(self, name: str) -> str | None:
-        name = (name or "").strip()
+    def _resolve_forgotten(self, name: str) -> Path | None:
         if not self.is_valid_name(name):
             return None
-        path = self._forgotten_path(name)
-        if not path.is_file():
+        try:
+            path = self._forgotten_path(name).resolve()
+            path.relative_to(self.root.resolve() / FORGOTTEN_DIRNAME)
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return path
+
+    def has_forgotten(self, name: str) -> bool:
+        path = self._resolve_forgotten((name or "").strip())
+        return path is not None and path.is_file()
+
+    async def read_forgotten(self, name: str) -> str | None:
+        path = self._resolve_forgotten((name or "").strip())
+        if path is None or not path.is_file():
             return None
         try:
             return await asyncio.to_thread(path.read_text, "utf-8")
@@ -1812,7 +1817,9 @@ class ScopeStore:
         usage = self.usage()
         result: list[MemoryHeader] = []
         for name in self.forgotten_files():
-            path = self._forgotten_path(name)
+            path = self._resolve_forgotten(name)
+            if path is None:
+                continue
             try:
                 st = path.stat()
             except OSError:
@@ -2895,105 +2902,193 @@ class ScopeStore:
 
     # ------------------------------------------------------------ 全文搜索
 
+    @staticmethod
+    def _search_text(content: str) -> tuple[str, str]:
+        """匹配用去掉原始来源的全文，段落展示只用正文，保留缩进。"""
+        frontmatter = _FRONTMATTER_RE.match(content)
+        if frontmatter is None:
+            return content, content
+        # 解析器也识别大小写变体和 YAML 多行值，搜索不得泄露它们。
+        lines: list[str] = []
+        origin_indent: int | None = None
+        for line in frontmatter[1].split("\n"):
+            indent = _indent(line)
+            if origin_indent is not None:
+                if not line.strip() or indent > origin_indent:
+                    continue
+                origin_indent = None
+            key, sep, _ = line.partition(":")
+            if sep and key.strip().lower() == "origin":
+                origin_indent = indent
+                continue
+            lines.append(line)
+        searchable = (
+            content[:frontmatter.start(1)] + "\n".join(lines) + content[frontmatter.end(1):]
+        )
+        closing = frontmatter.end(1) + len("\n---")
+        newline = content.find("\n", closing, frontmatter.end())
+        body = content[newline + 1 if newline >= 0 else frontmatter.end():]
+        return searchable, body
+
+    @staticmethod
+    def _probe_search_updated(fh: TextIO, mtime: float) -> float | None:
+        """只读到 frontmatter 闭合处。超长或未闭合的头留给全文解析。"""
+        first = fh.readline(MAX_FILE_BYTES)
+        if first.rstrip() != "---":
+            return mtime
+        lines = [first]
+        remaining = MAX_FILE_BYTES - len(first)
+        has_fields = False
+        while remaining > 0:
+            line = fh.readline(remaining)
+            if not line:
+                return mtime
+            remaining -= len(line)
+            if remaining == 0:
+                break
+            lines.append(line)
+            if line.startswith("---"):
+                # 空头和不规范的分隔行由完整解析器决定，以免提前筛掉旧文件。
+                if not has_fields or line.rstrip() != "---":
+                    break
+                return parse_stamp(parse_memory("".join(lines)).updated) or mtime
+            has_fields = has_fields or bool(line.strip())
+        return None
+
+    @staticmethod
+    def _search_date_matches(
+        updated: float, start_date: date | None, end_date: date | None,
+    ) -> bool:
+        if start_date is None and end_date is None:
+            return True
+        day = insights.local_updated_date(updated)
+        return day is not None and (
+            (start_date is None or start_date <= day) and (end_date is None or day <= end_date)
+        )
+
+    def _search_hits_sync(
+        self,
+        terms: list[str],
+        mode: str,
+        *,
+        forgotten: bool,
+        file: str,
+        start_date: date | None,
+        end_date: date | None,
+        include_paragraphs: bool,
+    ) -> list[insights.SearchHit]:
+        try:
+            folder = self.root.resolve()
+            if forgotten:
+                folder /= FORGOTTEN_DIRNAME
+                if folder.is_symlink():
+                    return []
+            names = (file,) if file else tuple(path.name for path in folder.iterdir())
+        except (OSError, RuntimeError, ValueError):
+            return []
+        hits: list[insights.SearchHit] = []
+        for name in names:
+            if name == INDEX_FILENAME or not self.is_valid_name(name):
+                continue
+            try:
+                path = (folder / name).resolve()
+                if (
+                    path.parent != folder
+                    or path.name == INDEX_FILENAME
+                    or not self.is_valid_name(path.name)
+                    or not path.is_file()
+                ):
+                    continue
+                # 导入的 UTF-8 BOM 不属于正文，也不能挡住头信息的来源清洗。
+                with path.open(encoding="utf-8-sig") as fh:
+                    st = os.fstat(fh.fileno())
+                    if not S_ISREG(st.st_mode):
+                        continue
+                    if start_date is not None or end_date is not None:
+                        updated = self._probe_search_updated(fh, st.st_mtime)
+                        if updated is not None and not self._search_date_matches(updated, start_date, end_date):
+                            continue
+                        fh.seek(0)
+                    content = fh.read()
+            except (OSError, RuntimeError, ValueError):  # 包括路径循环和非 UTF-8 文件
+                continue
+            doc = parse_memory(content)
+            updated = parse_stamp(doc.updated) or st.st_mtime
+            if not self._search_date_matches(updated, start_date, end_date):
+                continue
+            searchable, body = self._search_text(content)
+            hit = insights.build_hit(
+                name, self._display_type(self.layer, name, doc.type), updated,
+                searchable, terms, mode, doc.expires, doc.origin,
+                body=body if include_paragraphs else None,
+            )
+            if hit is not None:
+                hits.append(hit)
+        return insights.rank_hits(hits)
+
+    async def _search_hits(
+        self, query: str, mode: str, *, forgotten: bool, file: str,
+        start_date: date | None, end_date: date | None, include_paragraphs: bool,
+    ) -> list[insights.SearchHit]:
+        mode = insights.normalize_search_mode(mode)
+        terms = insights.search_terms(query)
+        if mode is None or not terms:
+            return []
+        return await asyncio.to_thread(
+            self._search_hits_sync, terms, mode, forgotten=forgotten, file=file,
+            start_date=start_date, end_date=end_date, include_paragraphs=include_paragraphs,
+        )
+
+    @staticmethod
+    def _search_lines(hits: list[insights.SearchHit]) -> list[str]:
+        return [f"{hit.file}: {hit.excerpt}" for hit in hits[:MAX_SEARCH_RESULTS]]
+
     async def search(self, query: str, mode: str = insights.SEARCH_ALL) -> list[str]:
         """大小写不敏感的多词全文搜索，返回可读的结果行。
 
         默认 all 要求所有词都命中，any 命中任意一个词即可。结果按
         insights.rank_hits 排序：非日记在前，再按命中词数、updated 倒序；
-        最多 MAX_SEARCH_RESULTS 条，每条带首行片段（memory_search 用
-        search_hits 拿完整的类型、日期与两行片段）。这是索引截断或索引行
-        写得不好时的兜底通道：不依赖"模型知道这条记忆存在"。
+        最多 MAX_SEARCH_RESULTS 条，每条带首行片段，供管理页展示。
         """
-        hits = await self.search_hits(query, mode)
-        return [
-            f"{hit.file}: {hit.snippets[0] if hit.snippets else '（正文匹配）'}"
-            for hit in hits[:MAX_SEARCH_RESULTS]
-        ]
+        return self._search_lines(await self.search_hits(query, mode))
 
     async def search_hits(
-        self, query: str, mode: str = insights.SEARCH_ALL
+        self,
+        query: str,
+        mode: str = insights.SEARCH_ALL,
+        *,
+        file: str = "",
+        start_date: date | None = None,
+        end_date: date | None = None,
+        include_paragraphs: bool = False,
     ) -> list[insights.SearchHit]:
-        """全文搜索的结构化结果（已排序、未截断）；memory_search 用它展示类型与片段。"""
-        mode = insights.normalize_search_mode(mode)
-        terms = insights.search_terms(query)
-        if mode is None or not terms:
-            return []
-        headers = {
-            header.file: header
-            for header in await asyncio.to_thread(self.headers)
-        }
-        hits: list[insights.SearchHit] = []
-        for name in self.list_files():
-            content = await self.read(name)
-            if content is None:
-                continue
-            header = headers.get(name)
-            if header is None:
-                doc = parse_memory(content)
-                mem_type = self._display_type(self.layer, name, doc.type)
-                updated = parse_stamp(doc.updated) or self.mtime(name) or 0.0
-                expires = doc.expires
-                origin_text = doc.origin
-            else:
-                mem_type = header.type
-                updated = header.updated
-                expires = header.expires
-                origin_text = header.origin
-            # origin 原始字段不给模型（PLAN 3.9.1 第 4 条）：搜索片段与
-            # 命中判断都只看去掉 origin 的内容；来源改用可读标注附在结果上
-            searchable = origin_mod.strip_from_frontmatter(content)
-            hit = insights.build_hit(
-                name,
-                mem_type,
-                updated,
-                searchable,
-                terms,
-                mode,
-                expires,
-                origin_text,
-            )
-            if hit is not None:
-                hits.append(hit)
-        return insights.rank_hits(hits)
+        """在册文件的结构化搜索结果（已排序、未截断）。"""
+        return await self._search_hits(
+            query, mode, forgotten=False, file=file, start_date=start_date,
+            end_date=end_date, include_paragraphs=include_paragraphs,
+        )
 
     async def search_forgotten(
         self, query: str, mode: str = insights.SEARCH_ALL
     ) -> list[str]:
-        """同样的搜索，只搜已遗忘的文件；标注与单行片段保持原样。"""
-        hits = await self.search_forgotten_hits(query, mode)
-        return [
-            f"{hit.file}: {hit.snippets[0] if hit.snippets else '（正文匹配）'}"
-            for hit in hits[:MAX_SEARCH_RESULTS]
-        ]
+        """同样的单行片段，只搜已遗忘的文件。"""
+        return self._search_lines(await self.search_forgotten_hits(query, mode))
 
     async def search_forgotten_hits(
-        self, query: str, mode: str = insights.SEARCH_ALL
+        self,
+        query: str,
+        mode: str = insights.SEARCH_ALL,
+        *,
+        file: str = "",
+        start_date: date | None = None,
+        end_date: date | None = None,
+        include_paragraphs: bool = False,
     ) -> list[insights.SearchHit]:
-        """已遗忘文件的结构化搜索结果（与在册结果同一套排序、未截断）。"""
-        mode = insights.normalize_search_mode(mode)
-        terms = insights.search_terms(query)
-        if mode is None or not terms:
-            return []
-        headers = await asyncio.to_thread(self.forgotten_headers)
-        hits: list[insights.SearchHit] = []
-        for header in headers:
-            content = await self.read_forgotten(header.file)
-            if content is None:
-                continue
-            searchable = origin_mod.strip_from_frontmatter(content)
-            hit = insights.build_hit(
-                header.file,
-                header.type,
-                header.updated,
-                searchable,
-                terms,
-                mode,
-                header.expires,
-                header.origin,
-            )
-            if hit is not None:
-                hits.append(hit)
-        return insights.rank_hits(hits)
+        """已遗忘文件的结构化搜索结果（已排序、未截断）。"""
+        return await self._search_hits(
+            query, mode, forgotten=True, file=file, start_date=start_date,
+            end_date=end_date, include_paragraphs=include_paragraphs,
+        )
 
     async def long_files(self) -> list[insights.LongFile]:
         """当前作用域里超过体积或日期密度阈值的文件，供写入回执与 /mb_status。"""

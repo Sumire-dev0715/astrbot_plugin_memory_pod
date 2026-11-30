@@ -867,8 +867,8 @@ class MemoryPodPlugin(Star):
     ) -> tuple[memstore.ScopeStore | None, str, str]:
         """记忆工具的作用域解析：返回 (作用域, 归一化名称, 拒绝原因)。
 
-        悄悄话只解析到当前事件所在的这段对话，工具参数里没有会话键可填，
-        所以模型碰不到别的对话的悄悄话（PLAN 3.8.3 第 1 条）。
+        悄悄话只解析到当前事件所在的这段对话，工具参数里没有会话键可填。
+        授权状态限制写入和恢复，显式读取与搜索共用这里的可见范围。
         """
         scope = (scope or "").strip().lower()
         store = self._scope_for(event, scope)
@@ -2195,14 +2195,14 @@ class MemoryPodPlugin(Star):
 
         Args:
             scope(string): 作用域：board、notebook 或 whisper
-            file(string): 文件名，省略时读该作用域的 MEMORY.md
+            file(string): 文件名，可省略 .md，默认 MEMORY.md
         """
         if not self._bool("enable_memory", True):
             return "记忆功能已在插件配置中停用。"
         store, scope, refused = self._tool_store(event, scope)
         if store is None:
             return refused
-        file = (file or "").strip()
+        file = writer.normalize_file(file)
         if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(file):
             # 导入/恢复可能留下 SELF.md；按固定文件名来读时也要找到它
             actual = self._self_file_name(store)
@@ -2241,7 +2241,6 @@ class MemoryPodPlugin(Star):
             # 恢复时已经记过一次使用
             await asyncio.to_thread(store.note_used, [file])
         umo = str(getattr(event, "unified_msg_origin", "") or "")
-        name = (file or "").strip().lstrip("/")
         # "看过"记的是磁盘上的原文摘要，不能把来源标注算进去
         raw_digest = _content_sha1(content)
         # 来源原始字段不交给模型（PLAN 3.9.1 第 4 条）；小本本里的条目
@@ -2250,15 +2249,14 @@ class MemoryPodPlugin(Star):
         origin_note = ""
         if scope == memstore.SCOPE_NOTEBOOK:
             origin_note = origin.note(
-                f"{scope}/{name}", doc.origin, origin.session_hash(umo)
+                f"{scope}/{file}", doc.origin, origin.session_hash(umo)
             )
         content = origin.annotate(
             origin.strip_from_frontmatter(content), origin_note
         )
-        # 读过最新版本：整篇重写前校验用（PLAN 3.8.4）。键与写入层一样
-        # 去掉前导斜杠，避免 memory_read("/note.md") 与 note.md 对不上。
+        # 用归一化后的实际文件名记录已读版本，供整篇重写校验。
         rt = await self._runtime(umo)
-        rt.seen[f"{scope}/{name}"] = raw_digest
+        rt.seen[f"{scope}/{file}"] = raw_digest
         # 时效按 frontmatter 的 updated 戳算；老文件没有戳才退回 mtime
         written = memstore.parse_stamp(doc.updated) or store.mtime(file)
         notes = []
@@ -2312,13 +2310,19 @@ class MemoryPodPlugin(Star):
         query: str,
         scope: str = "all",
         mode: str = "all",
+        file: str = "",
+        start_date: str = "",
+        end_date: str = "",
     ) -> str:
-        """在记忆里全文搜索；索引被截断或不确定有没有时使用，直接搜文件内容。
+        """搜索记忆的标题、元数据或正文；返回正文命中段落及相邻段落。
 
         Args:
             query(string): 搜索词，可用空格分隔多个词
             scope(string): board、notebook、whisper 或 all（默认）
             mode(string): all（默认，所有词都命中）或 any（命中任一）
+            file(string): 可选，精确文件名，可省略 .md
+            start_date(string): 可选，更新日期下限，YYYY-MM-DD（含当天）
+            end_date(string): 可选，更新日期上限，YYYY-MM-DD（含当天）
         """
         if not self._bool("enable_memory", True):
             return "记忆功能已在插件配置中停用。"
@@ -2331,35 +2335,57 @@ class MemoryPodPlugin(Star):
         scope = (scope or "all").strip().lower()
         if scope != "all" and scope not in memstore.SCOPES:
             return "scope 参数必须是 board、notebook、whisper 或 all。"
-        stores: list[tuple[str, memstore.ScopeStore]] = []
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        if scope in (memstore.SCOPE_BOARD, "all"):
-            stores.append((memstore.SCOPE_BOARD, self._board_scope()))
-        if scope in (memstore.SCOPE_NOTEBOOK, "all"):
-            stores.append((memstore.SCOPE_NOTEBOOK, self._notebook_scope(event)))
-        # 悄悄话只搜当前这段对话，永远不提供别的会话的目录
-        if scope in (memstore.SCOPE_WHISPER, "all") and umo:
-            stores.append((memstore.SCOPE_WHISPER, self._whisper_scope(umo)))
-        hits: list[tuple[str, insights.SearchHit]] = []
-        for label, store in stores:
-            for hit in await store.search_hits(query, mode):
-                hits.append((label, hit))
-        # 各作用域合并后统一排序，最多 8 条；日记排在非日记后面，
-        # 避免日记按文件名占满名额把真正的记忆挤掉
-        hits.sort(key=lambda item: insights.search_key(item[1]))
-        forgotten_hits: list[tuple[str, insights.SearchHit]] = []
-        if self._forgetting_on():
-            for label, store in stores:
-                for hit in await store.search_forgotten_hits(query, mode):
-                    forgotten_hits.append((label, hit))
-        # 已遗忘结果也用同一套排序；它们排在活跃结果之后，并计入
-        # 同一个 8 条上限，避免整体结果超长或日记在遗忘块里挤掉记忆
-        forgotten_hits.sort(key=lambda item: insights.search_key(item[1]))
-        shown_active = hits[: memstore.MAX_SEARCH_RESULTS]
-        remaining = max(0, memstore.MAX_SEARCH_RESULTS - len(shown_active))
-        shown_forgotten = forgotten_hits[:remaining]
+        if (file or "").strip():
+            file = writer.normalize_file(file)
+            if not memstore.ScopeStore.is_valid_name(file):
+                return "file 必须是精确文件名。" + memstore.ScopeStore.path_rules() + "。"
+        else:
+            file = ""
+        dates: dict[str, date] = {}
+        for param, value in (("start_date", start_date), ("end_date", end_date)):
+            value = (value or "").strip()
+            if not value:
+                continue
+            try:
+                parsed = date.fromisoformat(value)
+                if parsed.isoformat() == value:
+                    dates[param] = parsed
+                    continue
+            except ValueError:
+                pass
+            return f"{param} 必须是有效的 YYYY-MM-DD 日期。"
+        start, end = dates.get("start_date"), dates.get("end_date")
+        if start is not None and end is not None and start > end:
+            return "start_date 不能晚于 end_date。"
+
+        hits: list[tuple[bool, str, insights.SearchHit]] = []
+        include_forgotten = self._forgetting_on()
+        for target in memstore.SCOPES if scope == "all" else (scope,):
+            store, label, refused = self._tool_store(event, target)
+            if store is None:
+                if scope != "all":
+                    return refused
+                continue
+            active = await store.search_hits(
+                query, mode, file=file, start_date=start, end_date=end,
+                include_paragraphs=True,
+            )
+            hits.extend((False, label, hit) for hit in active)
+            if include_forgotten:
+                forgotten = await store.search_forgotten_hits(
+                    query, mode, file=file, start_date=start, end_date=end,
+                    include_paragraphs=True,
+                )
+                hits.extend((True, label, hit) for hit in forgotten)
+        if not hits:
+            # 不回显 query：它可能包含群名或群号，结果文本不能再把它们带回来
+            return "没有找到匹配的记忆。"
+        # 在册先于遗忘，各组按同一规则排序，并共用一个上限。
+        hits.sort(key=lambda item: (item[0], insights.search_key(item[2])))
+        shown = hits[:memstore.MAX_SEARCH_RESULTS]
         now = time.time()
         tz = self.expiry_timezone()
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
         current_session = origin.session_hash(umo)
 
         def expired(label: str, hit: insights.SearchHit) -> bool:
@@ -2370,34 +2396,20 @@ class MemoryPodPlugin(Star):
 
         lines = [
             self._format_search_hit(
-                label, hit, expired(label, hit), current_session, now
+                label, hit, expired(label, hit), current_session, now,
+                forgotten=is_forgotten,
             )
-            for label, hit in shown_active
+            for is_forgotten, label, hit in shown
         ]
-        forgotten = [
-            self._format_forgotten_hit(
-                label, hit, expired(label, hit), current_session, now
-            )
-            for label, hit in shown_forgotten
-        ]
-        hidden = (
-            len(hits)
-            + len(forgotten_hits)
-            - len(shown_active)
-            - len(shown_forgotten)
-        )
-        if not lines and not forgotten:
-            # 不回显 query：它可能包含群名或群号，结果文本不能再把它们带回来
-            return "没有找到匹配的记忆。"
-        text = "搜索结果（用 memory_read 读取完整内容）：\n" + "\n".join(lines + forgotten)
+        hidden = len(hits) - len(shown)
+        text = "搜索结果（用 memory_read 读取完整内容）：\n" + "\n\n".join(lines)
         if hidden:
             text += (
                 f"\n（另有 {hidden} 条结果未显示；"
-                "可缩小 scope 或增加搜索词）"
+                "可缩小作用域或日期范围、指定文件名或调整搜索词）"
             )
-        if forgotten:
-            text += "\n标注「已遗忘」的是长期没用到而移出索引的记忆，用 memory_read 读取即自动恢复"
-            text += "。"
+        if shown[-1][0]:
+            text += "\n搜索不会恢复已遗忘的记忆；有恢复权限时用 memory_read 读取可恢复。"
         return text
 
     @staticmethod
@@ -2420,40 +2432,31 @@ class MemoryPodPlugin(Star):
         expired: bool = False,
         current_session: str = "",
         now: float | None = None,
+        *,
+        forgotten: bool = False,
     ) -> str:
-        """一条搜索结果：文件名、类型、更新日期、来源，以及最多两行片段。"""
-        updated = (
-            time.strftime("%Y-%m-%d", time.localtime(hit.updated))
-            if hit.updated > 0
-            else "未知"
-        )
+        """在册与已遗忘的结果共用原文段落与详情格式。"""
+        updated = hit.updated_date
+        updated_label = updated.isoformat() if updated is not None else "未知"
         mark = "，已过期" if expired else ""
+        scope_label = f"{label}·已遗忘" if forgotten else label
         head = (
-            f"[{label}] {hit.file}"
-            f"（{hit.mem_type or '未分类'}，更新 {updated}{mark}）"
+            f"[{scope_label}] {hit.file}"
+            f"（{hit.mem_type or '未分类'}，更新 {updated_label}{mark}）"
         )
         note = cls._hit_origin_note(label, hit, current_session, now)
         if note:
             head += f"  {note}"
-        snippets = hit.snippets or ("（正文匹配）",)
-        return head + "\n" + "\n".join(f"  {line}" for line in snippets)
-
-    @classmethod
-    def _format_forgotten_hit(
-        cls,
-        label: str,
-        hit: insights.SearchHit,
-        expired: bool = False,
-        current_session: str = "",
-        now: float | None = None,
-    ) -> str:
-        """已遗忘结果沿用原来的单行标注与片段格式，同样带来源标注。"""
-        snippet = hit.snippets[0] if hit.snippets else "（正文匹配）"
-        mark = "·已过期" if expired else ""
-        note = cls._hit_origin_note(label, hit, current_session, now)
-        if note:
-            snippet = f"{snippet}  {note}"
-        return f"[{label}·已遗忘{mark}] {hit.file}: {snippet}"
+        parts = [head]
+        if hit.non_body_matches:
+            parts.append(
+                "（部分词仅匹配标题或元数据）" if hit.paragraphs else "（仅匹配标题或元数据）"
+            )
+        if hit.paragraphs:
+            parts.append("正文命中及相邻段落（原文）：\n" + "\n\n".join(hit.paragraphs))
+        if hit.omitted_paragraphs:
+            parts.append(f"（另有 {hit.omitted_paragraphs} 个命中段落未显示）")
+        return "\n".join(parts)
 
     # ------------------------------------------------------------ 写工具
 

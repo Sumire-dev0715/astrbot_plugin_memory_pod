@@ -378,12 +378,36 @@ def test_forgotten_whisper_is_read_but_not_restored_without_open(tmp_path, state
     assert store.has_forgotten("health.md")
     grant(plugin, state)
 
-    receipt = run(plugin.memory_read(event, "whisper", "health.md"))
+    for scope in ("whisper", "all"):
+        result = run(plugin.memory_search(event, "健康情况", scope=scope, file="health"))
+        assert "[whisper·已遗忘] health.md" in result
+        assert "以前写下的健康情况" in result
+        assert store.has_forgotten("health.md")
+
+    receipt = run(plugin.memory_read(event, "whisper", " /health "))
     assert "以前写下的健康情况" in receipt
     assert "已遗忘状态" in receipt
     assert "刚刚已恢复在册" not in receipt
     assert not store.exists("health.md")
     assert not denied_rows(store)
+
+
+def test_whisper_tools_reject_forgotten_links_to_another_conversation(tmp_path):
+    plugin = make_plugin(tmp_path, enable_forgetting=True)
+    event = private_event()
+    foreign = whisper(plugin, FakeEvent("Bot-A", "20002"))
+    run(foreign.write("other.md", thing("other", body="跨会话的私密内容")))
+    current = whisper(plugin, event)
+    forgotten = current.root / pkg_memstore.FORGOTTEN_DIRNAME
+    forgotten.mkdir(parents=True)
+    (forgotten / "linked.md").symlink_to(foreign.root / "other.md")
+
+    for scope in ("whisper", "all"):
+        result = run(plugin.memory_search(event, "私密内容", scope=scope, file="linked"))
+        assert "没有找到" in result
+    result = run(plugin.memory_read(event, "whisper", "/linked"))
+    assert "不存在" in result and "跨会话的私密内容" not in result
+    assert foreign.exists("other.md") and not current.exists("linked.md")
 
 
 def test_open_state_still_restores_a_forgotten_whisper_memory(tmp_path):

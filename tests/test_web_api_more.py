@@ -22,9 +22,14 @@ def test_file_detail_and_search(tmp_path):
     assert data["description"] == "作息"
     assert "早睡早起" in data["body"]
 
-    query(scope="notebook", key="Bot-A", q="早睡")
-    data = raw(route(dashboard, "search"))
-    assert data["results"][0]["file"] == "note.md"
+    query(scope="notebook", key="Bot-A", q="早睡", file="other.md", end_date="2000-01-01")
+    assert raw(route(dashboard, "search")) == {
+        "results": [{"file": "note.md", "excerpt": "早睡早起"}]
+    }
+    query(scope="notebook", key="Bot-A", q="作息 早睡")
+    assert raw(route(dashboard, "search")) == {
+        "results": [{"file": "note.md", "excerpt": "description: 作息"}]
+    }
 
 
 def test_forgotten_view_restore_and_delete(tmp_path):

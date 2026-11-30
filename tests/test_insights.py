@@ -5,7 +5,10 @@
 
 import asyncio
 import time
+from datetime import date
 from pathlib import Path
+
+import pytest
 
 from core import history, insights, journal, memstore
 from core.memstore import INDEX_FILENAME, ScopeStore
@@ -403,6 +406,114 @@ def test_search_forgotten_keeps_old_format_and_supports_any(tmp_path):
         assert {hit.partition(": ")[0] for hit in hits} == {"a.md", "b.md"}
 
     run(scenario())
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_search_prefilters_exact_file_and_date_before_reading_body(tmp_path, monkeypatch, forgotten):
+    store = ScopeStore(tmp_path)
+    folder = tmp_path / memstore.FORGOTTEN_DIRNAME if forgotten else tmp_path
+    folder.mkdir(exist_ok=True)
+    for name, updated in (("wanted.md", "2026-02-03"), ("old.md", "2026-02-02")):
+        write_file(folder, name, memory_md(name, body="needle", updated=updated))
+
+    opened, full_reads = [], []
+    real_open = Path.open
+
+    def track_open(path, *args, **kwargs):
+        handle = real_open(path, *args, **kwargs)
+        opened.append(path.name)
+        read = handle.read
+
+        def track_read(*args, **kwargs):
+            full_reads.append(path.name)
+            return read(*args, **kwargs)
+
+        handle.read = track_read
+        return handle
+
+    monkeypatch.setattr(Path, "open", track_open)
+    search = store.search_forgotten_hits if forgotten else store.search_hits
+    on_date = date(2026, 2, 3)
+    assert [hit.file for hit in run(search("needle", start_date=on_date))] == ["wanted.md"]
+    assert sorted(opened) == ["old.md", "wanted.md"]
+    assert full_reads == ["wanted.md"]
+    opened.clear()
+    full_reads.clear()
+
+    def unexpected_scan(path):
+        raise AssertionError(f"exact search enumerated {path}")
+
+    monkeypatch.setattr(Path, "iterdir", unexpected_scan)
+    assert run(search("needle", file="wanted.md", end_date=date(2026, 2, 2))) == []
+    assert opened == ["wanted.md"] and full_reads == []
+    assert run(search("needle", file="../wanted.md")) == []
+
+
+def test_search_date_falls_back_to_full_parse_for_oversized_frontmatter(tmp_path):
+    content = memory_md(
+        "legacy", description="x" * memstore.MAX_FILE_BYTES,
+        body="needle", updated="2026-02-03",
+    )
+    write_file(tmp_path, "legacy.md", content)
+    store = ScopeStore(tmp_path)
+    hits = run(store.search_hits("needle", end_date=date(2026, 2, 3)))
+    assert [hit.file for hit in hits] == ["legacy.md"]
+    assert run(store.search_hits("needle", start_date=date(2026, 2, 4))) == []
+
+
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_search_skips_bad_paths_and_utf8_and_redacts_imported_origin(tmp_path, forgotten):
+    root = tmp_path / "scope"
+    store = ScopeStore(root)
+    folder = root / memstore.FORGOTTEN_DIRNAME if forgotten else root
+    folder.mkdir(parents=True)
+    outside = tmp_path / "outside.md"
+    outside.write_text("needle foreign", encoding="utf-8")
+    (folder / "external.md").symlink_to(outside)
+    (folder / "loop.md").symlink_to("loop.md")
+    (folder / "bad-encoding.md").write_bytes(b"needle\n" + b"x" * 9000 + b"\xff")
+    write_file(folder, "invalid name.md", "needle")
+    write_file(folder, INDEX_FILENAME, "needle")
+    (folder / "index-alias.md").symlink_to(INDEX_FILENAME)
+    write_file(
+        folder, "valid.md",
+        "\ufeff---\r\nname: note\r\nmetadata:\r\n"
+        "  updated: 2026-02-03\r\n  Origin: >-\r\n"
+        "    needle hidden-source-token\r\n  type: agreement\r\n"
+        "---\r\n\r\n    needle visible正文\r\n",
+    )
+    search = store.search_forgotten_hits if forgotten else store.search_hits
+    lines = store.search_forgotten if forgotten else store.search
+    assert run(lines("needle")) == ["valid.md: needle visible正文"]
+    assert run(search("hidden-source-token")) == []
+    assert run(search("needle", file=INDEX_FILENAME)) == []
+    assert run(search("needle", file="external.md")) == []
+    hits = run(search("needle", start_date=date(2026, 2, 3), include_paragraphs=True))
+    assert [(hit.file, hit.paragraphs, hit.mem_type) for hit in hits] == [
+        ("valid.md", ("    needle visible正文",), "agreement")
+    ]
+
+
+def test_search_rejects_symlinked_forgotten_directory(tmp_path):
+    root = tmp_path / "scope"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    write_file(outside, "secret.md", "needle")
+    (root / memstore.FORGOTTEN_DIRNAME).symlink_to(outside, target_is_directory=True)
+    store = ScopeStore(root)
+
+    assert run(store.search_forgotten_hits("needle")) == []
+    assert run(store.search_forgotten_hits("needle", file="secret.md")) == []
+    assert not store.has_forgotten("secret.md")
+    assert run(store.read_forgotten("secret.md")) is None
+
+
+def test_line_excerpt_keeps_match_after_unicode_lowercase_expansion():
+    hit = insights.build_hit("a.md", "note", 0, "İ" * 300 + " needle", ["needle"])
+    assert hit is not None
+    assert "needle" in hit.excerpt
+    assert len(hit.excerpt) <= insights.SNIPPET_CHARS
 
 
 # ---------------------------------------------------------------- 悬空链接

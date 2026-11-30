@@ -49,6 +49,19 @@ def test_collect_sizes_has_required_fields():
     assert sizes["tools"]["memory_edit"]["description"] > 100
 
 
+def test_search_filters_are_optional_and_described_in_tool_schema():
+    from inspect import signature
+
+    from support import main
+
+    search = main.MemoryPodPlugin.memory_search
+    props = prompt_sizes.tool_schema(search)["function"]["parameters"]["properties"]
+    for field in ("file", "start_date", "end_date"):
+        assert signature(search).parameters[field].default == ""
+        assert props[field]["type"] == "string"
+        assert "可选" in props[field]["description"]
+
+
 def test_index_shell_counts_board_profile_and_journal_headings():
     sizes = prompt_sizes.collect_sizes()
     # 旧实现只量包裹与小本本/悄悄话标题（约 90 字），漏掉留言板标题、

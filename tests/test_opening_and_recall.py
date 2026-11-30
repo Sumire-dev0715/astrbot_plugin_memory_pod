@@ -177,12 +177,12 @@ def test_tool_search_and_read_cannot_reach_other_conversations_whisper(tmp_path)
     run(alice_store.write("secret.md", thing("secret", body="只属于爱丽丝的秘密")))
 
     # 另一个人在自己的私聊里搜不到
-    result = run(plugin.memory_search(bob, "爱丽丝的秘密", "whisper", "all"))
+    result = run(plugin.memory_search(bob, "爱丽丝的秘密", "whisper", "all", file="secret"))
     assert "secret.md" not in result and "只属于爱丽丝的秘密" not in result
 
     # 群聊里也搜不到、读不到
     group = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:GroupMessage:900")
-    result = run(plugin.memory_search(group, "爱丽丝的秘密", "all", "any"))
+    result = run(plugin.memory_search(group, "爱丽丝的秘密", "all", "any", file="secret"))
     assert "secret.md" not in result
     result = run(plugin.memory_read(group, "whisper", "secret.md"))
     assert "只属于爱丽丝的秘密" not in result

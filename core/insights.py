@@ -4,8 +4,8 @@
 
 - `replace_section` 供编辑与整理按小节替换正文使用，标题行保留，
   正文范围到下一个同级或更高级标题为止；
-- `build_hit` / `rank_hits` 供 memory_search 使用：非日记在前，再按命中
-  词数、updated 倒序；每条最多两行命中片段；
+- `build_hit` / `rank_hits` 供全文搜索使用：非日记在前，再按命中词数、
+  updated 倒序；管理页用原来的行片段，聊天工具用正文段落；
 - `dangling_links` 只和调用方给的"当前机器人可见的文件名集合"比较，
   不猜测别的会话或别的机器人目录里有什么；
 - `long_file_reasons` 判断文件是否超过体积或日期密度阈值，日记只看体积。
@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from datetime import date
 
 from . import journal
 
@@ -31,6 +32,11 @@ SEARCH_MODES = (SEARCH_ALL, SEARCH_ANY)
 # 每条搜索结果最多给几行片段，以及每行片段最多多少字
 MAX_SNIPPETS = 2
 SNIPPET_CHARS = 160
+# 聊天工具每条最多两个命中段，各带前后一段；每段单独限长。
+MAX_HIT_PARAGRAPHS = 2
+PARAGRAPH_CHARS = 240
+_PARAGRAPH_BREAK = re.compile(r"\n(?:[^\S\n]*\n)+")
+_PARAGRAPH_TRUNCATED = "…（段落截断）"
 
 # 长文件阈值：非日记超过 8KB，或正文日期超过 15 个；日记只看体积
 LONG_FILE_BYTES = 8 * 1024
@@ -57,6 +63,28 @@ class SearchHit:
     expires: str = ""
     # 来源记录（PLAN 3.9.1）：搜索结果在别的对话里出现时也要注明来源
     origin: str = ""
+    paragraphs: tuple[str, ...] = ()
+    omitted_paragraphs: int = 0
+    non_body_matches: int = 0
+
+    @property
+    def updated_date(self) -> date | None:
+        return local_updated_date(self.updated)
+
+    @property
+    def excerpt(self) -> str:
+        """管理页与遗忘清单共用的旧版单行片段。"""
+        return self.snippets[0] if self.snippets else "（正文匹配）"
+
+
+def local_updated_date(updated: float) -> date | None:
+    """更新日期用本机时区，与写入戳和搜索展示一致。"""
+    if updated <= 0:
+        return None
+    try:
+        return date.fromtimestamp(updated)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -302,6 +330,18 @@ def append_section(content: str, heading: str, text: str) -> tuple[str, str]:
     return prefix + "".join(pieces) + tail, ""
 
 
+def _first_match_offset(text: str, terms: list[str]) -> int:
+    """找最早的命中位置，处理小写后展开成多个字符的 Unicode 字符。"""
+    lowered = text.lower()
+    pos = min((offset for term in terms if (offset := lowered.find(term)) >= 0), default=-1)
+    if pos >= 0 and len(lowered) != len(text):
+        for offset, char in enumerate(text):
+            pos -= len(char.lower())
+            if pos < 0:
+                return offset
+    return pos
+
+
 def _snippet_lines(content: str, terms: list[str]) -> tuple[str, ...]:
     """命中词所在的前几行，去重、去首尾空白并限长。
 
@@ -313,14 +353,10 @@ def _snippet_lines(content: str, terms: list[str]) -> tuple[str, ...]:
         cleaned = line.strip()
         if not cleaned:
             continue
-        lowered = cleaned.lower()
-        if not any(term in lowered for term in terms):
-            continue
-        if cleaned in found:
+        pos = _first_match_offset(cleaned, terms)
+        if pos < 0 or cleaned in found:
             continue
         if len(cleaned) > SNIPPET_CHARS:
-            positions = [lowered.find(term) for term in terms]
-            pos = min((item for item in positions if item >= 0), default=-1)
             if pos > SNIPPET_CHARS - 20:
                 start = max(0, pos - 20)
                 end = start + SNIPPET_CHARS - 2
@@ -335,6 +371,47 @@ def _snippet_lines(content: str, terms: list[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _clip_paragraph(text: str, match_pos: int) -> str:
+    if len(text) <= PARAGRAPH_CHARS:
+        return text
+    # 长段落保留命中位置。纯上下文段落从开头展示。
+    width = PARAGRAPH_CHARS - 2 * len(_PARAGRAPH_TRUNCATED)
+    start = min(max(0, match_pos - 40), len(text) - width)
+    end = start + width
+    return (
+        (_PARAGRAPH_TRUNCATED if start else "")
+        + text[start:end]
+        + (_PARAGRAPH_TRUNCATED if end < len(text) else "")
+    )
+
+
+def _paragraph_context(
+    body: str, terms: list[str]
+) -> tuple[tuple[str, ...], int]:
+    """按原文顺序给出命中段及前后一段，重叠或重复的段落只展示一次。"""
+    blocks = [p for p in _PARAGRAPH_BREAK.split(body.strip("\n")) if p.strip()]
+    matches: dict[str, tuple[int, int]] = {}
+    for index, block in enumerate(blocks):
+        if block in matches:
+            continue
+        pos = _first_match_offset(block, terms)
+        if pos >= 0:
+            matches[block] = (index, pos)
+
+    selected = list(matches.values())[:MAX_HIT_PARAGRAPHS]
+    indices = {
+        neighbor
+        for index, _ in selected
+        for neighbor in range(max(0, index - 1), min(len(blocks), index + 2))
+    }
+    visible = dict.fromkeys(blocks[index] for index in sorted(indices))
+    context = tuple(
+        _clip_paragraph(block, matches[block][1] if block in matches else 0)
+        for block in visible
+    )
+    return context, len(matches.keys() - visible.keys())
+
+
 def build_hit(
     name: str,
     mem_type: str,
@@ -344,8 +421,10 @@ def build_hit(
     mode: str = SEARCH_ALL,
     expires: str = "",
     origin: str = "",
+    *,
+    body: str | None = None,
 ) -> SearchHit | None:
-    """按模式判断内容是否命中，命中时给出片段与命中词数。"""
+    """照旧匹配标题、元数据和正文；按调用方需要生成行片段或正文段落。"""
     if not terms:
         return None
     lowered = (content or "").lower()
@@ -355,15 +434,26 @@ def build_hit(
             return None
     elif len(present) != len(terms):
         return None
+    paragraphs, omitted = (), 0
+    non_body_matches = 0
+    if body is not None:
+        lowered_body = body.lower()
+        body_terms = [term for term in present if term in lowered_body]
+        non_body_matches = len(present) - len(body_terms)
+        if body_terms:
+            paragraphs, omitted = _paragraph_context(body, body_terms)
     return SearchHit(
         file=name,
         mem_type=mem_type or "",
         updated=updated,
         matched=len(present),
-        snippets=_snippet_lines(content, present or terms),
+        snippets=_snippet_lines(content, present) if body is None else (),
         journal=journal.is_journal(name, mem_type),
         expires=expires or "",
         origin=origin or "",
+        paragraphs=paragraphs,
+        omitted_paragraphs=omitted,
+        non_body_matches=non_body_matches,
     )
 
 
