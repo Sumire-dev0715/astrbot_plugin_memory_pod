@@ -43,7 +43,8 @@ from . import (
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
-    from ..main import MemoryPodPlugin, RuntimeSession
+    from ..main import MemoryPodPlugin
+    from .session_view import RuntimeSession
 
 
 def _tool_disabled(plugin: "MemoryPodPlugin") -> str:

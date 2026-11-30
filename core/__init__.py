@@ -12,6 +12,7 @@
     insights.py      —— 小节替换、搜索排序与片段、悬空链接与长文件提醒
     prompts.py       —— 注入块、system prompt 规范
     injection.py     —— 注入视图：去 frontmatter、头尾瘦身、标题与档案区
+    session_view.py  —— 会话运行时：开头块快照、刷新条件与 LRU 表
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘
     whisper_state.py —— 悄悄话按人授权：开 / 只读 / 无与一次性迁移
 """

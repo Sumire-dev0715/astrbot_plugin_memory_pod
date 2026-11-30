@@ -38,7 +38,6 @@ import inspect
 import json
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -65,6 +64,7 @@ from .core import (
     registry,
     reminder,
     self_profile,
+    session_view,
     tidy,
     tokens,
     tools_read,
@@ -72,6 +72,7 @@ from .core import (
     turns,
     whisper_state,
 )
+from .core.session_view import RuntimeSession
 from .web_api import MemoryDashboard
 
 PLUGIN_NAME = "astrbot_plugin_memory_pod"
@@ -109,8 +110,6 @@ def resolve_tidy_timeout(prompt: str, setting: dict | None) -> float | None:
 # 正常路径按 req.func_tool 的实际 schema 序列化后实测。
 TOOL_SCHEMA_ALLOWANCE = 800
 SCOPE_ARG_ERROR = "scope 参数必须是 board、notebook 或 whisper。"
-# 会话运行时缓存上限（LRU 淘汰，仅内存快照，磁盘状态不受影响）。
-MAX_RUNTIME_SESSIONS = 256
 # 配置页把这几个开关收在「长期记忆」分组下（为了缩进），读配置时兼容两种写法
 CONFIG_GROUP = "memory"
 # 遗忘扫描：每个作用域目录至多每隔这么久扫一次（秒）；默认多久没用到算遗忘（天）
@@ -144,71 +143,6 @@ def tool_schema_cost(toolset, estimator: tokens.TokenEstimator) -> int:
         return estimator.text(payload)
     except Exception:  # noqa: BLE001
         return estimator.scale(TOOL_SCHEMA_ALLOWANCE)
-
-
-@dataclass
-class RuntimeSession:
-    """一个会话的内存态：开头块快照与最近一次请求的上下文统计。
-
-    开头块在对话开始时读盘一次、之后复用快照（prompt caching 按前缀匹配，
-    开头的注入内容一变，整段历史的缓存全部失效）。对话中途模型新写的
-    记忆只落盘、不刷新快照——需要时由每轮的相关记忆召回带上全文。
-    对话切换、重置、管理员在 WebUI 改动记忆、检测到 AstrBot 截断或压缩
-    改动了历史开头时刷新快照（那时提示词缓存本来就已经失效）。此外每天
-    的第一轮也刷新一次，让过期的留言板告示最晚第二天撤下（PLAN 3.9.2）。
-    两个例外：留言板的任何改动马上刷新所有会话（PLAN 3.9.2 第 5 条）；
-    小本本的 agreement 是对机器人自己的要求，管理员写下的要马上对所有
-    会话生效（PLAN 3.10.1 继承 3.9.1 第 5 条）。
-    """
-
-    # 快照锚定的对话 id；变了说明换了对话或被重置
-    cid: str = ""
-    index_block: str | None = None
-    index_loaded: bool = False
-    # 生成快照时的本地日期；跨天后第一轮重建（按 AstrBot 配置的时区算）
-    index_day: date | None = None
-    # 生成快照时的"日记日"；到日界后的第一轮也要重建，今天/昨天的
-    # 日记文件名与日记提醒都按它算（PLAN 3.13.5）
-    index_journal_day: date | None = None
-    # 私聊人物档案的快照签名（(pin, 平台, 发送者)）；身份变了就重建
-    index_pin_key: tuple = ()
-    index_whisper_grant: str = ""
-    # 开头块里已钉住的人物档案：ref -> 注入时的内容摘要（检测快照后的修改）
-    index_pinned: dict[str, str] = field(default_factory=dict)
-    # 开头块索引里实际出现过的文件引用；指针行据此决定是否附描述
-    index_refs: set[str] = field(default_factory=set)
-    # 构建本次开头块时真正带全文的文件：ref -> 内容 sha1
-    index_seen: dict[str, str] = field(default_factory=dict)
-    # 模型看过全文的记忆：ref -> 内容 sha1。整篇重写前必须命中当前内容
-    #（PLAN 3.8.4），换对话或重置时清空。
-    seen: dict[str, str] = field(default_factory=dict)
-    # 本会话经过的对话请求数；写记忆提醒按它判断"每 N 轮"
-    turn_count: int = 0
-    # 上一次注入的心情近况块里显示的近况（按显示顺序，1 是最新）。
-    # memory_now 按序号删时用它定位；请求期间到期或另一个私聊改了列表，
-    # 也不会把序号错位到另一条上（PLAN 3.13.4）。
-    now_statuses: tuple = ()
-    # 上下文触发的提醒已经发过；AstrBot 截断/压缩后或回到安全水位后复位
-    reminder_sent: bool = False
-    # 构建快照时历史开头的指纹；None 表示当时还没有历史，下一轮补记
-    history_head: str | None = None
-    # 最近一次请求的估算分项、总额与提供商上报值（供 /mb_status 与面板）
-    stats: context_stats.ContextStats = field(
-        default_factory=context_stats.ContextStats
-    )
-
-    def clear_index(self) -> None:
-        """作废开头块快照以及随快照生成的人物档案与索引引用集合。"""
-        self.index_block = None
-        self.index_loaded = False
-        self.index_day = None
-        self.index_journal_day = None
-        self.index_pin_key = ()
-        self.index_whisper_grant = ""
-        self.index_pinned = {}
-        self.index_refs = set()
-        self.index_seen = {}
-        self.history_head = None
 
 
 class MemoryPodPlugin(Star):
@@ -366,17 +300,14 @@ class MemoryPodPlugin(Star):
     # ============================================================ 会话运行时
 
     async def _runtime(self, umo: str) -> RuntimeSession:
-        rt = self._sessions.get(umo)
+        rt = session_view.get_session(self._sessions, umo)
         if rt is not None:
-            self._sessions.move_to_end(umo)
             return rt
         rt = RuntimeSession()
         stats = await self.load_stats_for_key(memstore.safe_key(umo))
         if stats is not None:
             rt.stats = stats
-        self._sessions[umo] = rt
-        while len(self._sessions) > MAX_RUNTIME_SESSIONS:
-            self._sessions.popitem(last=False)
+        session_view.store_session(self._sessions, umo, rt)
         return rt
 
     def _invalidate_index_cache(self, umo: str | None) -> None:
@@ -879,7 +810,7 @@ class MemoryPodPlugin(Star):
                 # 建快照时还没有历史；第一段历史出现时补记锚点，不重建
                 if head:
                     rt.history_head = head
-            elif head != rt.history_head:
+            elif session_view.history_head_changed(rt, head):
                 truncated = True
                 logger.info(
                     LOG_PREFIX
@@ -1220,17 +1151,23 @@ class MemoryPodPlugin(Star):
         private = self._is_private_event(event)
         grant = self._whisper_grant_state(event, migrate_legacy=False) if private else ""
         # 跨天或跨过日界后第一轮重建快照：留言板告示按日历日期判断到期，
-        # 日记的今天/昨天与日记提醒按日界算（PLAN 3.13.5）
+        # 日记的今天/昨天与日记提醒按日界算（PLAN 3.13.5）。历史开头指纹
+        # 只在调用方给了 contexts 时参与判断。
         today = expiry.local_date(now, tz)
         journal_today = journal.journal_day(
             now, self.journal_day_start_hour(), tz
         )
-        if (
-            rt.index_loaded
-            and rt.index_day == today
-            and rt.index_journal_day == journal_today
-            and rt.index_pin_key == pin_key
-            and rt.index_whisper_grant == grant
+        history_fingerprint = (
+            context_stats.history_head(contexts) if contexts is not None else None
+        )
+        if not session_view.snapshot_stale(
+            rt,
+            now,
+            history_fingerprint,
+            tz=tz,
+            day_start_hour=self.journal_day_start_hour(),
+            pin_key=pin_key,
+            whisper_grant=grant,
         ):
             if record_usage:
                 # 钉在开头块的档案与留言板每轮都真的发给了模型，使用统计也要记；
