@@ -186,7 +186,7 @@ def test_memory_edit_replace_append_and_section(tmp_path):
 
     run(
         plugin.memory_edit(
-            event, "notebook", "profile.md", "append", "## 作息", "十点睡"
+            event, "notebook", "profile.md", "append", "作息", "十点睡"
         )
     )
     content = run(store.read("profile.md"))

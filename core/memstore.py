@@ -1183,9 +1183,9 @@ class ScopeStore:
         """局部修改：默认 replace 把 old 替换成 new；append 追加内容；section 换小节正文。
 
         replace：old 在文件里须恰好出现一次（replace_all 时可多次），其余原样保留。
-        append：old 留空追加到文件末尾；old 是某个小节标题行时追加到该小节末尾。
-        section：old 是小节标题行，new 替换这一节的正文（标题行保留），范围到
-        下一个同级或更高级标题为止；标题不存在或重复时报错并列出全部标题。
+        append：old 留空追加到文件末尾，指定标题则追加到该小节末尾。
+        section：old 指定标题，new 替换该节正文，范围到下一个同级或更高级标题。
+        两种模式都接受纯标题或完整标题行，且要求唯一匹配。
         三种模式都持锁读改写，写入前同样把旧内容存进历史；替换后的全文照样过
         体积守门并同步索引行。精确替换只作用于正文，frontmatter 由插件生成。
         """
@@ -1261,8 +1261,7 @@ class ScopeStore:
                 if not old.strip():
                     return WriteReport(
                         False,
-                        "old_text 不能为空：section 模式要给出一个小节标题行，"
-                        "如 ## 作息与习惯。",
+                        "old_text 不能为空。section 模式需要小节标题，如 作息与习惯 或 ## 作息与习惯。",
                     )
                 updated, error = insights.replace_section(content, old, new)
                 if error:

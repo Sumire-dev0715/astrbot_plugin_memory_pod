@@ -45,7 +45,8 @@ def write_file(root: Path, filename: str, text: str) -> None:
 # ---------------------------------------------------------------- section 替换
 
 
-def test_replace_section_keeps_heading_and_stops_at_same_level():
+@pytest.mark.parametrize("heading", ["作息与习惯", "## 作息与习惯"])
+def test_replace_section_keeps_heading_and_stops_at_same_level(heading):
     content = (
         "# 资料\n"
         "引言\n"
@@ -61,7 +62,7 @@ def test_replace_section_keeps_heading_and_stops_at_same_level():
         "阅读\n"
     )
     updated, error = insights.replace_section(
-        content, "## 作息与习惯", "早睡早起\n\n周末补觉"
+        content, heading, "早睡早起\n\n周末补觉"
     )
     assert error == ""
     assert updated == (
@@ -105,11 +106,37 @@ def test_replace_section_errors_list_all_headings():
     assert error.count("## 甲") == 2  # 标题清单里两个同名标题各一行
 
 
-def test_replace_section_rejects_non_heading_old_text():
+def test_replace_section_matches_headings_only():
     missing, error = insights.replace_section("## 甲\n正文\n", "正文", "新")
     assert missing == ""
-    assert "现有标题" not in error and "## 甲" not in error
-    assert "小节标题行" in error
+    assert "没有找到" in error and "## 甲" in error
+
+
+@pytest.mark.parametrize("edit", [insights.replace_section, insights.append_section])
+def test_plain_heading_must_be_unique_across_levels(edit):
+    content = "## 作息\n旧正文\n\n### 作息 ###\n子节正文\n\n## 其他\n保留\n"
+    updated, error = edit(content, "作息", "新正文")
+    assert updated == ""
+    assert "出现了 2 处" in error
+    assert "## 作息" in error and "### 作息 ###" in error
+
+    updated, error = edit(content, "### 作息 ###", "新正文")
+    assert error == ""
+    assert "新正文" in updated and "旧正文" in updated
+
+
+def test_append_section_matches_plain_heading_with_closing_hashes():
+    content = "## 作息 ##\n早睡\n\n## 其他\n保留\n"
+    updated, error = insights.append_section(content, "作息", "早起")
+    assert error == ""
+    assert updated == "## 作息 ##\n早睡\n\n早起\n\n## 其他\n保留\n"
+
+
+@pytest.mark.parametrize("heading", ["", "甲\n乙", "甲\r乙"])
+def test_section_requires_a_single_line_heading(heading):
+    updated, error = insights.replace_section("## 甲\n正文\n", heading, "新")
+    assert updated == ""
+    assert "单行小节标题" in error
 
 
 def test_scope_edit_section_goes_through_history(tmp_path):

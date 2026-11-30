@@ -131,6 +131,11 @@ class _Heading:
     level: int
     text: str
 
+    @property
+    def title(self) -> str:
+        title = self.text[self.level:].lstrip()
+        return re.sub(r"[ \t]+#+$", "", title)
+
 
 def _split_lines(content: str) -> list[_Line]:
     """按 \r\n、\n 或 \r 拆行，保留字符偏移与每行自己的行尾。"""
@@ -218,16 +223,18 @@ def _locate_section(
 ) -> tuple[list[_Line], int, int, str]:
     """定位标题行与本节结束行；出错时返回 (行表, -1, -1, 错误)。
 
-    标题不存在或重复时报错，并列出文件里的所有标题，方便模型或管理员
-    改成准确的标题行（PLAN 3.4）。
+    可用纯标题或完整的 Markdown 标题行。标题不存在或重复时列出正文标题。
     """
     lines, headings = _scan_headings(content)
-    target = (heading or "").replace("\r\n", "\n").strip()
-    if not target or "\n" in target or not _HEADING_RE.match(target):
+    target = (heading or "").strip()
+    if not target or "\n" in target or "\r" in target:
         return lines, -1, -1, (
-            "old_text 必须是一个小节标题行（如 ## 作息与习惯）。"
+            "old_text 必须是单行小节标题（如 作息与习惯 或 ## 作息与习惯）。"
         )
-    matches = [item for item in headings if item.text == target]
+    if _HEADING_RE.match(target):
+        matches = [item for item in headings if item.text == target]
+    else:
+        matches = [item for item in headings if item.title == target]
     if not matches:
         return lines, -1, -1, (
             "没有找到这个标题的小节。文件里的标题：\n"
@@ -236,7 +243,7 @@ def _locate_section(
     if len(matches) > 1:
         return lines, -1, -1, (
             f"这个标题在文件里出现了 {len(matches)} 处，"
-            "无法确定操作哪一节；请先整理重复的标题。文件里的标题：\n"
+            "无法确定操作哪一节。请指定完整标题行，或先整理同名标题。文件里的标题：\n"
             + _heading_listing(headings)
         )
     start = matches[0]
@@ -271,9 +278,9 @@ def _block_lines(text: str) -> list[str]:
 def replace_section(content: str, heading: str, text: str) -> tuple[str, str]:
     """用 text 替换 heading 这一节的正文，标题行原样保留。
 
-    返回 (新内容, 错误)；出错时新内容为空串。heading 必须与正文里的某个
-    标题行逐字一致（去掉首尾空白后比较）且只出现一次；正文范围到下一个
-    同级或更高级标题为止，更深的子标题属于本节正文，一并被替换。text 留空
+    返回 (新内容, 错误)；出错时新内容为空串。heading 可用纯标题或完整标题行，
+    须唯一匹配；正文范围到下一个同级或更高级标题为止。更深的子标题属于本节
+    正文，一并被替换。text 留空
     表示清空这一节正文。标题不存在或重复时列出正文里的全部标题。
 
     frontmatter 与围栏代码块里的 # 行不算标题；小节之外的字符（含 CRLF

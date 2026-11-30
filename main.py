@@ -2893,7 +2893,7 @@ class MemoryPodPlugin(Star):
             scope(string): 作用域：board、notebook 或 whisper
             file(string): 文件名，可省略 .md；日记填 journal（仅小本本）
             mode(string): replace、append 或 section，默认 append
-            old_text(string): replace 的原文；section 的小节标题（必填）；append 的标题可空
+            old_text(string): replace 的原文；section 的小节标题（必填）；append 的标题可空。标题可省略 # 前缀
             new_text(string): 新内容；append 与日记为追加正文
             description(string): 可选，同时更新一句话摘要
         """
