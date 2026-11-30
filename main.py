@@ -2229,18 +2229,9 @@ class MemoryPodPlugin(Star):
     # ------------------------------------------------------------ 写工具
 
     # 写工具共用的辅助已经在 core/tools_write.py；下面几个入口留给还没迁出
-    # 的 memory_edit / memory_delete / memory_now，迁完后一并删除。
+    # 的 memory_delete / memory_now，迁完后一并删除。
     def _tool_disabled(self) -> str:
         return tools_write._tool_disabled(self)
-
-    @staticmethod
-    def _journal_scope_refusal(scope: str, file: str, mem_type: str = "") -> str:
-        return tools_write._journal_scope_refusal(scope, file, mem_type)
-
-    async def _record_denied_journal(
-        self, event: AstrMessageEvent, scope: str, file: str
-    ) -> None:
-        await tools_write._record_denied_journal(self, event, scope, file)
 
     async def _whisper_write_refusal(
         self, event: AstrMessageEvent, scope: str, file: str
@@ -2272,11 +2263,6 @@ class MemoryPodPlugin(Star):
             self, event, scope, files,
             refresh_all=refresh_all, created=created,
         )
-
-    async def _receipt_hints(
-        self, event: AstrMessageEvent, file: str, content: str, scope: str = ""
-    ) -> list[str]:
-        return await tools_write._receipt_hints(self, event, file, content, scope)
 
     @staticmethod
     def _failed_receipt(result: writer.ApplyResult) -> str:
@@ -2355,86 +2341,9 @@ class MemoryPodPlugin(Star):
             new_text(string): 新内容；append 与日记为追加正文
             description(string): 可选，同时更新一句话摘要
         """
-        disabled = self._tool_disabled()
-        if disabled:
-            return disabled
-        store, scope, refused = self._tool_store(event, scope)
-        if store is None:
-            return refused
-        raw_file = (file or "").strip()
-        refused_journal = self._journal_scope_refusal(scope, raw_file)
-        if refused_journal:
-            await self._record_denied_journal(event, scope, raw_file)
-            return refused_journal
-        denied = await self._whisper_write_refusal(event, scope, raw_file)
-        if denied:
-            return denied
-        is_journal = raw_file.lower() == writer.JOURNAL_TARGET
-        name = writer.JOURNAL_TARGET if is_journal else writer.normalize_file(raw_file)
-        files = await self._tool_files(store)
-        file_types = await self._tool_file_types(store)
-        op = {
-            "op": writer.OP_EDIT,
-            "scope": scope,
-            "file": name,
-            "mode": mode,
-            "old": old_text,
-            "new": new_text,
-            "description": description,
-        }
-        if is_journal:
-            # 写入层按 content 收日记正文；模型给的参数是 new_text
-            op["content"] = new_text
-        sender_id, _ = self._sender_identity(event)
-        ops, skipped = writer.validate_operations(
-            [op],
-            files_by_scope={scope: files},
-            sender=sender_id,
-            admin=self._is_admin_event(event),
-            file_types_by_scope={scope: file_types},
+        return await tools_write.memory_edit(
+            self, event, scope, file, mode, old_text, new_text, description
         )
-        if not ops:
-            return skipped[0] if skipped else "修改未通过校验。"
-        result = await writer.apply_operations(
-            {scope: store},
-            ops,
-            actor=self._event_actor(event),
-            source=sender_id,
-            tz=self.expiry_timezone(),
-            day_start_hour=self.journal_day_start_hour(),
-            origin_record=self._origin_for(event),
-            audit=await self._audit_context(event),
-        )
-        if not result.ok:
-            return self._failed_receipt(result)
-        actual = result.changes[0][1]
-        written = result.written.get(f"{scope}/{actual}", "")
-        # 留言板改动马上刷新所有会话；小本本的 agreement 也要马上生效
-        old_type = file_types.get(self._existing_name(files, name), "")
-        new_type = memstore.effective_type(
-            actual, memstore.parse_memory(written).type
-        )
-        self._refresh_after_tool_write(
-            event,
-            scope,
-            [actual],
-            refresh_all=(
-                new_type == memstore.AGREEMENT_TYPE
-                or old_type == memstore.AGREEMENT_TYPE
-            ),
-        )
-        head = f"已写日记 {scope}/{actual}" if is_journal else f"已修改 {scope}/{actual}"
-        detail = result.messages[0] if result.messages else result.message
-        lines = [head + "。" + detail]
-        lines.extend(
-            await self._receipt_hints(
-                event,
-                actual,
-                result.written.get(f"{scope}/{actual}", ""),
-                scope,
-            )
-        )
-        return "\n".join(lines)
 
     @filter.llm_tool(name="memory_delete")
     async def memory_delete(

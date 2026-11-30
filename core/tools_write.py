@@ -440,3 +440,98 @@ async def memory_write(
         )
     )
     return "\n".join(lines)
+
+
+async def memory_edit(
+    plugin: "MemoryPodPlugin",
+    event: AstrMessageEvent,
+    scope: str,
+    file: str,
+    mode: str = "append",
+    old_text: str = "",
+    new_text: str = "",
+    description: str = "",
+) -> str:
+    """局部修改已有记忆，replace 与 append/section 的校验在写入层。"""
+    disabled = _tool_disabled(plugin)
+    if disabled:
+        return disabled
+    store, scope, refused = plugin._tool_store(event, scope)
+    if store is None:
+        return refused
+    raw_file = (file or "").strip()
+    refused_journal = _journal_scope_refusal(scope, raw_file)
+    if refused_journal:
+        await _record_denied_journal(plugin, event, scope, raw_file)
+        return refused_journal
+    denied = await _whisper_write_refusal(plugin, event, scope, raw_file)
+    if denied:
+        return denied
+    is_journal = raw_file.lower() == writer.JOURNAL_TARGET
+    name = writer.JOURNAL_TARGET if is_journal else writer.normalize_file(raw_file)
+    files = await _tool_files(store)
+    file_types = await _tool_file_types(store)
+    op = {
+        "op": writer.OP_EDIT,
+        "scope": scope,
+        "file": name,
+        "mode": mode,
+        "old": old_text,
+        "new": new_text,
+        "description": description,
+    }
+    if is_journal:
+        # 写入层按 content 收日记正文；模型给的参数是 new_text
+        op["content"] = new_text
+    sender_id, _ = plugin._sender_identity(event)
+    ops, skipped = writer.validate_operations(
+        [op],
+        files_by_scope={scope: files},
+        sender=sender_id,
+        admin=plugin._is_admin_event(event),
+        file_types_by_scope={scope: file_types},
+    )
+    if not ops:
+        return skipped[0] if skipped else "修改未通过校验。"
+    result = await writer.apply_operations(
+        {scope: store},
+        ops,
+        actor=plugin._event_actor(event),
+        source=sender_id,
+        tz=plugin.expiry_timezone(),
+        day_start_hour=plugin.journal_day_start_hour(),
+        origin_record=plugin._origin_for(event),
+        audit=await plugin._audit_context(event),
+    )
+    if not result.ok:
+        return _failed_receipt(result)
+    actual = result.changes[0][1]
+    written = result.written.get(f"{scope}/{actual}", "")
+    # 留言板改动马上刷新所有会话；小本本的 agreement 也要马上生效
+    old_type = file_types.get(_existing_name(files, name), "")
+    new_type = memstore.effective_type(
+        actual, memstore.parse_memory(written).type
+    )
+    _refresh_after_tool_write(
+        plugin,
+        event,
+        scope,
+        [actual],
+        refresh_all=(
+            new_type == memstore.AGREEMENT_TYPE
+            or old_type == memstore.AGREEMENT_TYPE
+        ),
+    )
+    head = f"已写日记 {scope}/{actual}" if is_journal else f"已修改 {scope}/{actual}"
+    detail = result.messages[0] if result.messages else result.message
+    lines = [head + "。" + detail]
+    lines.extend(
+        await _receipt_hints(
+            plugin,
+            event,
+            actual,
+            result.written.get(f"{scope}/{actual}", ""),
+            scope,
+        )
+    )
+    return "\n".join(lines)
