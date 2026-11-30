@@ -33,7 +33,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -50,7 +49,6 @@ from .core import (
     identity,
     injection,
     injection_flow,
-    insights,
     journal,
     journal_reminder,
     memstore,
@@ -58,13 +56,12 @@ from .core import (
     origin,
     prompts,
     provider,
-    recall,
     registry,
     runtime,
     self_profile,
     session_view,
+    status,
     tidy,
-    tokens,
     tools_read,
     tools_write,
     whisper_state,
@@ -952,202 +949,16 @@ class MemoryPodPlugin(Star):
 
     # ============================================================ 管理指令
 
-    async def _estimate_live(
-        self, event: AstrMessageEvent, rt: RuntimeSession
-    ) -> tuple[int, dict]:
-        """没有请求统计时（插件刚加载、会话还没发过请求），从平台历史现场估算。
-
-        返回 (总量, 分项构成)。拿不到请求现场的人格提示词与本轮输入，
-        结果略低于请求路径的口径。
-        """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        try:
-            mgr = self.context.conversation_manager
-            cid = await mgr.get_curr_conversation_id(umo)
-            if not cid:
-                return 0, {}
-            conversation = await mgr.get_conversation(umo, str(cid))
-            raw = getattr(conversation, "history", "") or "[]"
-            data = json.loads(raw) if isinstance(raw, str) else raw
-            if not isinstance(data, list):
-                return 0, {}
-            contexts = [m for m in data if isinstance(m, dict)]
-        except Exception:  # noqa: BLE001
-            logger.debug(LOG_PREFIX + "现场估算读取历史失败", exc_info=True)
-            return 0, {}
-        if not contexts:
-            return 0, {}
-        memory_on = self._bool("enable_memory", True)
-        estimator = tokens.TokenEstimator()
-        block = ""
-        if memory_on:
-            block = await self._index_block(rt, event) or ""
-        # 工具声明取全局工具管理器里的启用工具（近似请求现场的 func_tool）
-        try:
-            toolset = self.context.get_llm_tool_manager().get_full_tool_set()
-            for tool in list(toolset):
-                if not getattr(tool, "active", True):
-                    toolset.remove_tool(tool.name)
-        except Exception:  # noqa: BLE001
-            toolset = None
-        tools_cost = (
-            context_stats.tool_schema_cost(toolset, estimator)
-            if toolset is not None
-            else estimator.scale(context_stats.TOOL_SCHEMA_ALLOWANCE)
-        )
-        guidance = ""
-        try:
-            guidance = self._guidance(umo) if memory_on else ""
-        except Exception:  # noqa: BLE001
-            guidance = ""
-        parts = {
-            "system": estimator.text(guidance + ("\n\n" + block if block else "")),
-            "plugin": estimator.text(block),
-            "tools": tools_cost,
-            "history": estimator.messages(contexts),
-            "prompt": 0,
-            "recall": 0,
-        }
-        return sum(
-            value for key, value in parts.items() if key != "plugin"
-        ), parts
-
-    @staticmethod
-    def _format_parts(parts: dict) -> str:
-        """构成说明：系统提示词 → 插件开头块 → 工具声明 → 历史 → 本轮输入 → 召回。"""
-        return (
-            f"　构成：系统提示词 {parts.get('system', 0)}"
-            f" + 插件开头块 {parts.get('plugin', 0)}"
-            f" + 工具声明 {parts.get('tools', 0)}"
-            f" + 历史 {parts.get('history', 0)}"
-            f" + 本轮输入 {parts.get('prompt', 0)}"
-            f" + 召回 {parts.get('recall', 0)}"
-        )
-
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("mb_status")
     async def show_status(self, event: AstrMessageEvent):
         """查看鲸群记忆当前会话的记忆与上下文状态。"""
-        umo = str(event.unified_msg_origin)
-        rt = await self._runtime(umo)
-        context = await self.context_status(umo)
-        window = context["window"]
-        window_note = context["windowNote"]
-        board_files = self._board_scope().list_files()
-        notebook_store = self._notebook_scope(event)
-        notebook_files = notebook_store.list_files()
-        whisper_store = self._whisper_scope(umo)
-        whisper_files = whisper_store.list_files()
-        try:
-            long_files = await notebook_store.long_files()
-        except Exception:  # noqa: BLE001 - 状态命令不能因单个文件读失败而崩掉
-            logger.debug(LOG_PREFIX + "小本本长文件扫描失败", exc_info=True)
-            long_files = []
-        stats = rt.stats
-        summary = await self.astrbot_summary(umo)
-
-        estimate_lines: list[str] = []
-        if stats.estimate > 0:
-            estimate_lines.append(f"最近一次请求估算：{stats.estimate} tokens")
-            estimate_lines.append(self._format_parts(stats.parts))
-        else:
-            live, live_parts = await self._estimate_live(event, rt)
-            if live > 0:
-                estimate_lines.append(
-                    f"当前上下文现场估算：{live} tokens"
-                    "（未含人格提示词与本轮输入）"
-                )
-                estimate_lines.append(self._format_parts(live_parts))
-            else:
-                estimate_lines.append("最近一次请求估算：0 tokens")
-        estimate_lines.append(
-            "最近一次实际上报："
-            + (f"{stats.actual} tokens" if stats.actual > 0 else "提供商未上报")
-            + "；缓存命中："
-            + (
-                f"{stats.cache_hit} tokens"
-                if stats.cache_hit >= 0
-                else "提供商未上报"
-            )
+        yield event.plain_result(
+            "\n".join(await status.status_lines(self, event))
         )
-        limit = context["turnLimit"]
-        selected_tidy = self._tidy.selected_model()
-        limit_line = (
-            f"AstrBot 轮数上限：{limit}（由 AstrBot 自行截断）"
-            if limit > 0
-            else "AstrBot 轮数上限：未设置"
-        )
-        lines = [
-            "鲸群记忆 状态",
-            f"记忆：{'启用' if self._bool('enable_memory', True) else '停用'}"
-            f"（留言板 {len(board_files)} 个文件 / 小本本 {len(notebook_files)} 个文件"
-            f" / 本对话悄悄话 {len(whisper_files)} 个文件）",
-            f"上下文窗口：{window if window > 0 else '未知'}（{window_note or 'AstrBot 未提供'}）",
-            limit_line,
-            *estimate_lines,
-            "AstrBot 摘要："
-            + (f"有（{len(summary)} 字）" if summary else "AstrBot 还没有压缩过这段对话"),
-            "记忆整理：管理页手动发起，使用选定的整理模型"
-            + (
-                f"（{selected_tidy['providerId']}）"
-                if selected_tidy
-                else "（还没有选择）"
-            ),
-            f"相关记忆召回：{self._recall_label()}",
-            f"记忆遗忘：{self._forget_label(umo)}",
-            f"小本本长文件：{self._long_files_label(long_files)}",
-            "记忆管理页：AstrBot WebUI 侧边栏「插件页面」",
-        ]
-        if context["userIdentifier"]:
-            lines.insert(
-                -1,
-                "提示：AstrBot 的「用户识别」开着，发送者会被标注两次；"
-                "可以关掉 AstrBot 的「用户识别」，由本插件接管",
-            )
-        yield event.plain_result("\n".join(lines))
 
     async def astrbot_summary(self, umo: str) -> str:
-        """当前对话历史里 AstrBot 最近一次压缩摘要的正文；没有返回空串。
-
-        AstrBot 4.29.4 把摘要写成一条以 `Our previous history conversation
-        summary: ` 开头的 user 消息（core/agent/context/ 下的摘要模块约 296 行），
-        这里只读平台保存的历史，不改动它。
-        """
-        try:
-            mgr = self.context.conversation_manager
-            cid = await mgr.get_curr_conversation_id(umo)
-            if not cid:
-                return ""
-            conversation = await mgr.get_conversation(umo, str(cid))
-            raw = getattr(conversation, "history", "") or "[]"
-            data = json.loads(raw) if isinstance(raw, str) else raw
-            if not isinstance(data, list):
-                return ""
-            return context_stats.latest_astrbot_summary(data)
-        except Exception:  # noqa: BLE001 - 面板读不到摘要不能影响其他功能
-            logger.debug(LOG_PREFIX + "读取 AstrBot 摘要失败", exc_info=True)
-            return ""
-
-    @staticmethod
-    def _long_files_label(files: list[insights.LongFile]) -> str:
-        """当前会话里超过阈值的文件列表；没有就写"无"。"""
-        if not files:
-            return "无"
-        return "；".join(
-            f"{item.file}（{'，'.join(item.reasons)}）" for item in files
-        )
-
-    def _forget_label(self, umo: str) -> str:
-        if not self._forgetting_on():
-            return "关闭"
-        count = len(self._whisper_scope(umo).forgotten_files())
-        return f"{self._forget_after_days()} 天没用到即遗忘（本对话悄悄话已遗忘 {count} 条）"
-
-    def _recall_label(self) -> str:
-        limit = self._int("recall_max_files", recall.DEFAULT_MAX_FILES)
-        if limit <= 0:
-            return "关闭"
-        return f"关键词匹配，每轮最多 {limit} 条"
+        return await status.astrbot_summary(self, umo)
 
     async def terminate(self):
         """卸载/重载时：撤下 WebUI 接口、取消后台扫描任务、登记簿落盘。
