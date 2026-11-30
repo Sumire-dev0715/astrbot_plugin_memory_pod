@@ -526,13 +526,6 @@ class MemoryPodPlugin(Star):
         )
 
     @staticmethod
-    def _sender_raw_fields(
-        event: AstrMessageEvent,
-    ) -> tuple[str | None, str | None, bool]:
-        """从平台原始事件提取 (QQ昵称, 群名片, 是否群聊)；兼容分支在 core.identity。"""
-        return identity.sender_raw_fields(event)
-
-    @staticmethod
     def _session_label(event: AstrMessageEvent) -> str:
         """会话的可读名称：群聊取平台提供的群名，私聊取对方昵称。"""
         return identity.session_label(event)
@@ -592,10 +585,6 @@ class MemoryPodPlugin(Star):
 
     def _guidance(self, umo: str = "") -> str:
         return prompts.memory_guidance()
-
-    @staticmethod
-    def _platform_of(umo: str) -> str:
-        return identity.platform_of(umo)
 
     @staticmethod
     def _is_private_event(event: AstrMessageEvent) -> bool:
@@ -704,7 +693,7 @@ class MemoryPodPlugin(Star):
         """
         umo = str(getattr(event, "unified_msg_origin", "") or "")
         info = identity.parse_event_identity(event)
-        platform = info.umo_platform or identity.platform_of(umo)
+        platform = identity.platform_of(umo)
         target = info.session_target
         if info.is_group:
             return ""
@@ -801,8 +790,10 @@ class MemoryPodPlugin(Star):
             rt.turn_count = 0
             rt.reminder_sent = False
 
-        # ---- AstrBot 截断或压缩改动了历史开头：快照同样作废 ----
-        # 这时提示词缓存本来就已经失效，重建开头块不会额外损失缓存。
+        # ---- AstrBot 截断或压缩改动了历史开头：通知提醒逻辑复位 ----
+        # 快照是否重建由 _index_block 的 snapshot_stale 统一判断；这里只
+        # 取 truncated 标志给写记忆提醒用，不在这里清快照，避免同一条件
+        # 两处决定重建。
         head = context_stats.history_head(contexts)
         truncated = False
         if rt.index_loaded:
@@ -817,7 +808,6 @@ class MemoryPodPlugin(Star):
                     + f"会话 {umo} 的历史开头被 AstrBot 截断或压缩改动，"
                     "开头块快照重建"
                 )
-                rt.clear_index()
 
         # 召回打分用用户原话：取在加发送者标注之前
         query = str(req.prompt or "")
@@ -1007,8 +997,7 @@ class MemoryPodPlugin(Star):
 
     def _notebook_platform(self, event: AstrMessageEvent) -> str:
         """日记与提醒按机器人（平台 ID）分开；与 _notebook_scope 同一个键。"""
-        info = identity.parse_event_identity(event)
-        return info.platform_id or identity.platform_of(info.umo)
+        return identity.platform_key(event)
 
     async def _journal_written(self, platform: str, day: date) -> bool:
         """这一天的日记文件是否已经写在小本本里。
@@ -1154,9 +1143,8 @@ class MemoryPodPlugin(Star):
         # 日记的今天/昨天与日记提醒按日界算（PLAN 3.13.5）。历史开头指纹
         # 只在调用方给了 contexts 时参与判断。
         today = expiry.local_date(now, tz)
-        journal_today = journal.journal_day(
-            now, self.journal_day_start_hour(), tz
-        )
+        start_hour = self.journal_day_start_hour()
+        journal_today = journal.journal_day(now, start_hour, tz)
         history_fingerprint = (
             context_stats.history_head(contexts) if contexts is not None else None
         )
@@ -1165,7 +1153,7 @@ class MemoryPodPlugin(Star):
             now,
             history_fingerprint,
             tz=tz,
-            day_start_hour=self.journal_day_start_hour(),
+            day_start_hour=start_hour,
             pin_key=pin_key,
             whisper_grant=grant,
         ):
@@ -1350,7 +1338,7 @@ class MemoryPodPlugin(Star):
             f"user-{info.sender_id}.md"
         ):
             return ()
-        platform = info.platform_id or identity.platform_of(info.umo)
+        platform = identity.platform_key(event)
         return ("pin", platform, info.sender_id)
 
     async def _pinned_profiles(
@@ -1405,12 +1393,11 @@ class MemoryPodPlugin(Star):
         到期的近况与 24 小时没更新的心情由 core.now 过滤。rt 用来记下
         这次显示的近况顺序，memory_now 按序号删时以它为锚。
         """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
         if not self._is_private_event(event):
             if rt is not None:
                 rt.now_statuses = ()
             return ""
-        platform = self._event_actor(event) or self._platform_of(umo)
+        platform = identity.platform_key(event)
         if not platform:
             if rt is not None:
                 rt.now_statuses = ()
@@ -2119,6 +2106,8 @@ class MemoryPodPlugin(Star):
         适配器自己提供的名称字段，取不到就用这个机器人在这个 AstrBot 里的
         platform_id（如 Bot-深海小鲸），不再退回 QQ 号（PLAN 3.9.5）。
         """
+        # 这里故意不走 core.identity：它会把平台 ID strip，而这里要与
+        # 适配器 meta().id 精确比较；先保留原始值，返回时再 strip。
         try:
             getter = getattr(event, "get_platform_id", None)
             platform_id = str(getter() if callable(getter) else "")

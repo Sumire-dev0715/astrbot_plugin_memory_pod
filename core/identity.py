@@ -8,11 +8,15 @@ get_sender_name），不同平台适配器的实现不完全一致；UMO 也不�
 - ``parse_event_identity`` 一次解析出事件的身份字段；
 - ``sender_raw_fields`` 从 OneBot 原始消息补 QQ 昵称与群名片；
 - ``session_label`` 生成会话的可读名称（群名或对方昵称）；
-- ``platform_of`` 把 UMO 前缀换成平台 ID，格式不符时按原串兜底。
+- ``platform_of`` 把 UMO 前缀换成平台 ID，格式不符时按原串兜底；
+- ``platform_key`` 给「事件所在机器人」的统一取法：事件平台 ID 优先，
+  取不到退回 UMO 前缀。
 
 旧目录名的还原（guess_from_key / umo_from_key / resolve_private_key）
 留在 core.registry；这里只处理事件与 UMO 字符串本身，不读盘、不认
-作用域。
+作用域。``main._bot_name`` 例外：它要拿未 strip 的平台 ID 与适配器
+``meta().id`` 精确比较，直接换用这里的 strip 版会改变匹配结果，保留
+自己的读取。
 """
 
 from __future__ import annotations
@@ -56,10 +60,13 @@ class IdentityInfo:
         """UMO 会话类型是不是群聊。"""
         return self.session_type == registry.KIND_GROUP
 
-    @property
-    def is_chat(self) -> bool:
-        """UMO 会话类型是不是私聊或群聊；OtherMessage 不算。"""
-        return self.session_type in (registry.KIND_PRIVATE, registry.KIND_GROUP)
+
+def _event_umo(event) -> str:
+    """事件的 UMO；自定义事件把它做成会抛异常的 property 时按空串。"""
+    try:
+        return str(getattr(event, "unified_msg_origin", "") or "")
+    except Exception:  # noqa: BLE001 - 身份取不到不能中断请求
+        return ""
 
 
 def _event_str(event, method: str) -> str:
@@ -80,22 +87,30 @@ def _raw_sender(event) -> tuple[bool, str | None, str | None]:
     群名片；AstrBot 的 MessageMember 只保留了"群名片优先"的单一名称，
     所以这两个字段必须从 raw_message 里取。取不到时昵称与群名片为
     None，发送者标注退化为通用的 名称｜ID 形式。
+
+    平台原始消息可能是 dict、dict 子类（sender 也可能挂在属性上）或
+    自定义对象，字段也可能实现成会抛异常的 property；身份解析不能
+    因此中断请求，取不到就按空处理。
     """
-    msg_obj = getattr(event, "message_obj", None)
-    is_group = bool(getattr(msg_obj, "group_id", "") or "")
-    raw = getattr(msg_obj, "raw_message", None)
-    if isinstance(raw, dict):
-        raw_sender = raw.get("sender")
-    else:
-        raw_sender = getattr(raw, "sender", None)
-    if isinstance(raw_sender, dict) and (
-        "nickname" in raw_sender or "card" in raw_sender
-    ):
-        return (
-            is_group,
-            str(raw_sender.get("nickname") or ""),
-            str(raw_sender.get("card") or ""),
-        )
+    is_group = False
+    try:
+        msg_obj = getattr(event, "message_obj", None)
+        is_group = bool(getattr(msg_obj, "group_id", "") or "")
+        raw = getattr(msg_obj, "raw_message", None)
+        raw_sender = raw.get("sender") if isinstance(raw, dict) else None
+        if raw_sender is None:
+            # 兼容 dict 子类把 sender 挂在属性上；旧实现同样先取键再取属性
+            raw_sender = getattr(raw, "sender", None)
+        if isinstance(raw_sender, dict) and (
+            "nickname" in raw_sender or "card" in raw_sender
+        ):
+            return (
+                is_group,
+                str(raw_sender.get("nickname") or ""),
+                str(raw_sender.get("card") or ""),
+            )
+    except Exception:  # noqa: BLE001 - 自定义事件的字段可能抛异常，按取不到处理
+        pass
     return is_group, None, None
 
 
@@ -106,7 +121,7 @@ def parse_event_identity(event) -> IdentityInfo:
     空时 platform_id 留空，调用方需要时用 umo_platform 或 platform_of
     兜底。任何字段取不到都不抛异常。
     """
-    umo = str(getattr(event, "unified_msg_origin", "") or "")
+    umo = _event_umo(event)
     umo_platform, session_type, session_target = registry.parse_umo(umo)
     is_group, qq_name, group_card = _raw_sender(event)
     return IdentityInfo(
@@ -147,10 +162,20 @@ def platform_of(umo: str) -> str:
     return platform or str(umo or "").split(":", 1)[0] or "unknown"
 
 
+def platform_key(event) -> str:
+    """事件所在机器人：平台 ID 优先，取不到退回 UMO 前缀。
+
+    小本本、心情近况与审计都按这个键分机器人；AstrBot 正常构造时
+    事件平台 ID 与 UMO 前缀一致，只在平台适配器缺方法或事件是旧格式
+    时才有区别。
+    """
+    info = parse_event_identity(event)
+    return info.platform_id or platform_of(info.umo)
+
+
 def is_private_event(event) -> bool:
     """当前事件是不是私聊；群聊与其他会话类型都返回 False。"""
-    umo = str(getattr(event, "unified_msg_origin", "") or "")
-    _, kind, _ = registry.parse_umo(umo)
+    _, kind, _ = registry.parse_umo(_event_umo(event))
     return kind == registry.KIND_PRIVATE
 
 
@@ -161,6 +186,6 @@ def is_chat_event(event) -> bool:
     OtherMessage（如 KOOK 的广播频道）和认不出来源的会话不注入，
     免得把私密设定放进范围不明的地方。
     """
-    umo = str(getattr(event, "unified_msg_origin", "") or "")
+    umo = _event_umo(event)
     _, kind, _ = registry.parse_umo(umo)
     return kind in (registry.KIND_PRIVATE, registry.KIND_GROUP)

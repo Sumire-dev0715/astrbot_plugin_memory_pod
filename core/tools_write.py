@@ -29,6 +29,7 @@ from . import (
     LOG_PREFIX,
     expiry,
     history,
+    identity,
     insights,
     journal,
     memstore,
@@ -634,7 +635,7 @@ async def memory_now(
     platform, kind, _target = registry.parse_umo(umo)
     if kind != registry.KIND_PRIVATE:
         return "心情和近况只在私聊里记录；群聊里不显示，也不能写。"
-    platform = plugin._event_actor(event) or platform or plugin._platform_of(umo)
+    platform = identity.platform_key(event)
     if not platform:
         return "拿不到当前机器人的平台 ID，这次没有记录。"
     try:
