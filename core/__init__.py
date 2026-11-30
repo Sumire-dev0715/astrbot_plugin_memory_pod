@@ -1,6 +1,7 @@
 """鲸群记忆核心逻辑：不依赖 AstrBot，本包内全部可独立测试。
 
     tools_read.py    —— 聊天侧读取工具：memory_read、memory_search 的实现
+    tools_write.py   —— 聊天侧写入工具：memory_write / edit / delete / now
     tokens.py        —— token 估算（口径对齐 AstrBot 平台的字符启发式）
     context_stats.py —— 上下文统计：估算分项、提供商用量与 AstrBot 摘要
     turns.py         —— 消息内部记录判定与 AstrBot 口径的对话轮数

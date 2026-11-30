@@ -67,6 +67,7 @@ from .core import (
     tidy,
     tokens,
     tools_read,
+    tools_write,
     turns,
     whisper_state,
     writer,
@@ -2227,136 +2228,36 @@ class MemoryPodPlugin(Star):
 
     # ------------------------------------------------------------ 写工具
 
+    # 写工具共用的辅助已经在 core/tools_write.py；下面几个入口留给还没迁出
+    # 的 memory_edit / memory_delete / memory_now，迁完后一并删除。
     def _tool_disabled(self) -> str:
-        if not self._bool("enable_memory", True):
-            return "记忆功能已在插件配置中停用。"
-        return ""
+        return tools_write._tool_disabled(self)
 
     @staticmethod
     def _journal_scope_refusal(scope: str, file: str, mem_type: str = "") -> str:
-        """日记写到小本本以外的作用域时的统一回执（PLAN 3.13.5）。
-
-        ``file=journal``、``type=journal``、按日期命名的日记文件都算日记；
-        悄悄话、留言板与群聊的悄悄话一律拒绝，回执说明可以记成悄悄话笔记。
-        """
-        if scope == memstore.SCOPE_NOTEBOOK:
-            return ""
-        raw = (file or "").strip().lstrip("/")
-        if raw.lower() == writer.JOURNAL_TARGET:
-            return writer.JOURNAL_SCOPE_RECEIPT
-        name = writer.normalize_file(raw) if raw else ""
-        # file=journal.md 这类写法也是日记占位名，不能当成普通笔记写进
-        # 悄悄话；已有的 type=journal 不带头文件名由写入层的类型检查拦。
-        if name.lower() == (
-            f"{writer.JOURNAL_TARGET}{memstore.MEMORY_FILE_SUFFIX}"
-        ):
-            return writer.JOURNAL_SCOPE_RECEIPT
-        if (
-            (mem_type or "").strip().lower() == journal.JOURNAL_TYPE
-            or journal.is_journal_name(name)
-        ):
-            return writer.JOURNAL_SCOPE_RECEIPT
-        return ""
+        return tools_write._journal_scope_refusal(scope, file, mem_type)
 
     async def _record_denied_journal(
         self, event: AstrMessageEvent, scope: str, file: str
     ) -> None:
-        """悄悄话里写日记被日记规则拒绝时也留一条审计（PLAN 3.13.3）。
-
-        日记规则的拒绝发生在授权检查之前；授权为「只读/无」时原来的
-        拒绝审计不能丢，否则悄悄话写入被拒就没有记录了。
-        """
-        if scope != memstore.SCOPE_WHISPER:
-            return
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        sender_id, _ = self._sender_identity(event)
-        store = self._whisper_scope(umo)
-        try:
-            await asyncio.to_thread(
-                store.record_denied_write,
-                file or writer.JOURNAL_TARGET,
-                reason=writer.JOURNAL_SCOPE_RECEIPT,
-                actor=self._event_actor(event),
-                source=sender_id,
-                audit=await self._audit_context(event),
-            )
-        except Exception:  # noqa: BLE001 - 审计失败不能改变拒绝本身
-            logger.warning(LOG_PREFIX + "日记拒绝写入的审计失败", exc_info=True)
+        await tools_write._record_denied_journal(self, event, scope, file)
 
     async def _whisper_write_refusal(
         self, event: AstrMessageEvent, scope: str, file: str
     ) -> str:
-        """写悄悄话被授权规则拒绝时返回回执；允许写入返回空串。
-
-        只管 scope=whisper：小本本、留言板和写进小本本的日记不受悄悄话授权
-        影响（PLAN 3.13.3 只要求拒绝写悄悄话）。管理员也不例外。拒绝也要进
-        审计：只记哪个文件、谁、为什么，不碰正文，也不留历史或回收站。
-        日记写到悄悄话在工具入口就按"只写小本本"拒绝（PLAN 3.13.5），
-        不会走到这里。
-        """
-        if scope != memstore.SCOPE_WHISPER:
-            return ""
-        state = self._whisper_grant_state(event)
-        if state in ("", whisper_state.STATE_ON):
-            return ""
-        label = whisper_state.STATE_LABELS.get(
-            state, whisper_state.STATE_LABELS[whisper_state.STATE_NONE]
-        )
-        if state == whisper_state.STATE_READONLY:
-            reason = (
-                f"这段私聊的悄悄话是「{label}」：写入权限已经关掉，"
-                "以前写下的内容还能读、会被召回。"
-            )
-        else:
-            reason = f"这段私聊的悄悄话是「{label}」：还没有开过悄悄话层，不能写。"
-        receipt = (
-            reason
-            + "如果这条内容可以公开，请改记小本本（scope=notebook）；"
-            "如果不方便公开，就不要记，只在对话里说。"
-        )
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        sender_id, _ = self._sender_identity(event)
-        store = self._whisper_scope(umo)
-        try:
-            await asyncio.to_thread(
-                store.record_denied_write,
-                file,
-                reason=reason,
-                actor=self._event_actor(event),
-                source=sender_id,
-                audit=await self._audit_context(event),
-            )
-        except Exception:  # noqa: BLE001 - 审计失败不能改变拒绝本身
-            logger.warning(LOG_PREFIX + "悄悄话拒绝写入的审计失败", exc_info=True)
-        return receipt
+        return await tools_write._whisper_write_refusal(self, event, scope, file)
 
     @staticmethod
     async def _tool_files(store: memstore.ScopeStore) -> set[str]:
-        """作用域里当前在册的文件名；写入层据此判断"新建"还是"已有"。"""
-        return set(await asyncio.to_thread(store.list_files))
+        return await tools_write._tool_files(store)
 
     @staticmethod
     async def _tool_file_types(store: memstore.ScopeStore) -> dict[str, str]:
-        """作用域里现有文件的类型（含已遗忘副本），agreement 规则按它判断对象。
-
-        已遗忘的 agreement 不在在册 headers 里；如果只看在册文件，非管理员
-        用一个不同 type 的同名 memory_write 就能把它顶进回收站，等于删了
-        管理员的 agreement（PLAN 3.10.1 继承 3.9.1 第 5 条）。
-        """
-        headers = await asyncio.to_thread(store.headers)
-        forgotten = await asyncio.to_thread(store.forgotten_headers)
-        types = {header.file: header.type for header in forgotten}
-        types.update({header.file: header.type for header in headers})
-        return types
+        return await tools_write._tool_file_types(store)
 
     @staticmethod
     def _existing_name(files: set[str], name: str) -> str:
-        """在册文件里与 name 同名的那个；大小写不敏感文件系统上防止换个大小写绕过校验。"""
-        lowered = name.lower()
-        for item in files:
-            if item.lower() == lowered:
-                return item
-        return ""
+        return tools_write._existing_name(files, name)
 
     def _refresh_after_tool_write(
         self,
@@ -2367,78 +2268,19 @@ class MemoryPodPlugin(Star):
         refresh_all: bool = False,
         created: bool = False,
     ) -> None:
-        """聊天工具改了记忆后，只作废必须作废的开头块快照。
+        tools_write._refresh_after_tool_write(
+            self, event, scope, files,
+            refresh_all=refresh_all, created=created,
+        )
 
-        留言板、小本本的约定、自我设定和日历要及时刷新。新建主档案时，
-        只刷新当前有资格钉住该档案的私聊快照。
-        """
-        if scope == memstore.SCOPE_BOARD:
-            self.invalidate_scope(scope)
-            return
-        if scope != memstore.SCOPE_NOTEBOOK:
-            return
-        names = files or []
-        if refresh_all or any(
-            self_profile.is_self_name(name) or journal.is_journal_name(name)
-            for name in names
-        ):
-            self.invalidate_scope(scope)
-            return
-        if created:
-            platform = self._notebook_platform(event)
-            changed = set(names)
-            for rt in self._sessions.values():
-                if rt.index_pin_key:
-                    _, pin_platform, sender_id = rt.index_pin_key
-                    if pin_platform == platform and f"user-{sender_id}.md" in changed:
-                        rt.clear_index()
-        self._invalidate_pinned(scope, names)
+    async def _receipt_hints(
+        self, event: AstrMessageEvent, file: str, content: str, scope: str = ""
+    ) -> list[str]:
+        return await tools_write._receipt_hints(self, event, file, content, scope)
 
     @staticmethod
-    def _seen_digest(rt: RuntimeSession, scope: str, name: str) -> str:
-        """取出这个文件被看过时的内容摘要；大小写不敏感文件系统上也对得上。"""
-        ref = f"{scope}/{name}"
-        digest = rt.seen.get(ref)
-        if digest:
-            return digest
-        lowered = ref.lower()
-        for key, value in rt.seen.items():
-            if key.lower() == lowered:
-                return value
-        return ""
-
-    async def _rewrite_problem(
-        self,
-        event: AstrMessageEvent,
-        store: memstore.ScopeStore,
-        scope: str,
-        name: str,
-        files: set[str],
-    ) -> str:
-        """整篇重写已有文件前必须读过它的最新版本（PLAN 3.8.4）。
-
-        按内容哈希判断：memory_read、开头块或召回块里真正带过全文都算
-        "看过"；文件在看过之后被别处改过就不匹配，同样拒绝。replace 与
-        append 是局部修改，不受这条限制。
-        """
-        existing = self._existing_name(files, name)
-        if not existing:
-            return ""
-        content = await store.read(existing)
-        if content is None:
-            return (
-                f"{scope}/{existing} 存在但读不出来，无法确认你读过最新版本；"
-                "请先用 memory_read 读取。"
-            )
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        rt = await self._runtime(umo)
-        if self._seen_digest(rt, scope, existing) != _content_sha1(content):
-            return (
-                f"整篇重写 {scope}/{existing} 前必须先读过它的最新版本："
-                f"请先调用 memory_read（scope={scope}，file={existing}）确认当前内容；"
-                "如果它在你读过之后被别处改过，也要先重读。"
-            )
-        return ""
+    def _failed_receipt(result: writer.ApplyResult) -> str:
+        return tools_write._failed_receipt(result)
 
     def _bot_name(self, event: AstrMessageEvent) -> str:
         """留言板代发署名里的机器人名。
@@ -2465,55 +2307,6 @@ class MemoryPodPlugin(Star):
             pass
         return platform_id.strip() or "机器人"
 
-    async def _visible_files(self, event: AstrMessageEvent) -> set[str]:
-        """当前这条消息能看到的记忆文件：留言板、小本本与本对话悄悄话。"""
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        stores = [self._board_scope(), self._notebook_scope(event)]
-        if umo:
-            stores.append(self._whisper_scope(umo))
-        names: set[str] = set()
-        for store in stores:
-            names.update(await asyncio.to_thread(store.list_files))
-            names.update(store.forgotten_files())
-        return names
-
-    async def _receipt_hints(
-        self, event: AstrMessageEvent, file: str, content: str, scope: str = ""
-    ) -> list[str]:
-        """写入回执的提醒：悬空的 [[链接]]、过长的文件、self.md 的精简线。"""
-        hints: list[str] = []
-        doc = memstore.parse_memory(content)
-        if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(file):
-            # PLAN 3.13.4：超过 2500 字照常写入，但回执要提醒她精简
-            hint = self_profile.soft_limit_hint(doc.body)
-            if hint:
-                hints.append(hint)
-        missing = insights.dangling_links(
-            memstore.extract_links(doc.body), await self._visible_files(event)
-        )
-        if missing:
-            hints.append(
-                "提醒：正文里的 "
-                + "、".join(f"[[{name}]]" for name in missing)
-                + " 在可见记忆里没有对应文件，需要时补上或改成已有文件名。"
-            )
-        reasons = insights.long_file_reasons(
-            file,
-            memstore.effective_type(file, doc.type),
-            doc.body,
-            len(content.encode("utf-8")),
-        )
-        if reasons:
-            hints.append(
-                f"提醒：{file} 已经很长（{'，'.join(reasons)}），"
-                "建议按小节拆分或精简。"
-            )
-        return hints
-
-    @staticmethod
-    def _failed_receipt(result: writer.ApplyResult) -> str:
-        return "写入失败：" + ("；".join(result.skipped) or "未知原因")
-
     @filter.llm_tool(name="memory_write")
     async def memory_write(
         self,
@@ -2535,111 +2328,9 @@ class MemoryPodPlugin(Star):
             content(string): 完整正文，不含 frontmatter
             expires(string): 可选到期日 YYYY-MM-DD，只限留言板
         """
-        disabled = self._tool_disabled()
-        if disabled:
-            return disabled
-        store, scope, refused = self._tool_store(event, scope)
-        if store is None:
-            return refused
-        raw_file = (file or "").strip()
-        refused_journal = self._journal_scope_refusal(scope, raw_file, type)
-        if refused_journal:
-            await self._record_denied_journal(event, scope, raw_file)
-            return refused_journal
-        denied = await self._whisper_write_refusal(event, scope, raw_file)
-        if denied:
-            return denied
-        if raw_file.lower() == writer.JOURNAL_TARGET:
-            return (
-                "写日记请用 memory_edit（scope=notebook，"
-                "file=journal，mode=append），具体写到哪一篇由插件决定。"
-            )
-        provided_type = (type or "").strip()
-        name = writer.normalize_file(raw_file)
-        files = await self._tool_files(store)
-        file_types = await self._tool_file_types(store)
-        existing = self._existing_name(files, name)
-        old_type = file_types.get(existing, "")
-        problem = await self._rewrite_problem(event, store, scope, name, files)
-        if problem:
-            return problem
-        if scope == memstore.SCOPE_BOARD and not (expires or "").strip():
-            # 整篇重写留言板告示没给 expires 时沿用原日期：一次普通重写
-            # 不该把告示变成长期有效。要清掉到期日，在管理页把日期清空。
-            if existing:
-                previous = await store.read(existing)
-                if previous is not None:
-                    kept, error = expiry.normalize(
-                        memstore.parse_memory(previous).expires
-                    )
-                    # 旧文件里的坏日期不原样带回去（writer 会拒绝）：
-                    # 按没有到期日处理，这次重写顺带把它修掉
-                    expires = "" if error else kept
-        sender_id, sender_name = self._sender_identity(event)
-        op = {
-            "op": writer.OP_WRITE,
-            "scope": scope,
-            "file": name,
-            "type": type,
-            "description": description,
-            "content": content,
-            # 只对留言板生效；writer 校验留言板的格式，其他作用域整条忽略
-            "expires": expires,
-        }
-        if scope == memstore.SCOPE_BOARD:
-            # 留言板告示必须带署名：机器人代发时由插件生成（PLAN 3.8.3）
-            op["signature"] = writer.delegated_signature(
-                sender_name, self._bot_name(event)
-            )
-        ops, skipped = writer.validate_operations(
-            [op],
-            files_by_scope={scope: files},
-            sender=sender_id,
-            admin=self._is_admin_event(event),
-            file_types_by_scope={scope: file_types},
+        return await tools_write.memory_write(
+            self, event, scope, file, type, description, content, expires
         )
-        if not ops:
-            return skipped[0] if skipped else "写入未通过校验。"
-        result = await writer.apply_operations(
-            {scope: store},
-            ops,
-            actor=self._event_actor(event),
-            source=sender_id,
-            origin_record=self._origin_for(event),
-            audit=await self._audit_context(event),
-        )
-        if not result.ok:
-            return self._failed_receipt(result)
-        actual = result.changes[0][1]
-        written = result.written.get(f"{scope}/{actual}", "")
-        new_type = memstore.effective_type(
-            actual, memstore.parse_memory(written).type
-        )
-        new_file = not existing
-        self._refresh_after_tool_write(
-            event,
-            scope,
-            [actual],
-            refresh_all=(
-                new_type == memstore.AGREEMENT_TYPE
-                or old_type == memstore.AGREEMENT_TYPE
-            ),
-            created=new_file,
-        )
-        head = f"已写入 {scope}/{actual}（{'新建' if new_file else '整篇重写'}）"
-        detail = result.messages[0] if result.messages else result.message
-        lines = [head + "。" + detail]
-        if scope == memstore.SCOPE_BOARD and provided_type:
-            lines.append("留言板告示不用填 type，已忽略。")
-        lines.extend(
-            await self._receipt_hints(
-                event,
-                actual,
-                result.written.get(f"{scope}/{actual}", ""),
-                scope,
-            )
-        )
-        return "\n".join(lines)
 
     @filter.llm_tool(name="memory_edit")
     async def memory_edit(
