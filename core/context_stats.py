@@ -26,6 +26,28 @@ ASTRBOT_SUMMARY_PREFIX = "Our previous history conversation summary: "
 # 估算分项的键（顺序即 /mb_status 与管理页的展示顺序）
 PART_KEYS = ("system", "plugin", "tools", "history", "prompt", "recall")
 
+# 拿不到本轮工具声明时（结构异常等）估算工具 schema 的兜底余量；
+# 正常路径按 req.func_tool 的实际 schema 序列化后实测。
+TOOL_SCHEMA_ALLOWANCE = 800
+
+
+def tool_schema_cost(toolset, estimator) -> int:
+    """实测本轮声明的工具 schema 占用；没有工具为 0，读取失败退回固定余量。
+
+    provider 发给 API 的就是 openai_schema() 的序列化结果（其余厂商格式
+    同量级），照实测比猜一个常数可靠——工具的数量和描述长短因装的插件
+    而异，差距可以数以千计。
+    """
+    if toolset is None:
+        return 0
+    try:
+        if toolset.empty():
+            return 0
+        payload = json.dumps(toolset.openai_schema(), ensure_ascii=False)
+        return estimator.text(payload)
+    except Exception:  # noqa: BLE001
+        return estimator.scale(TOOL_SCHEMA_ALLOWANCE)
+
 
 def message_fingerprint(message: dict) -> str:
     """一条消息的稳定指纹，用于判断历史开头是否被 AstrBot 改动。"""

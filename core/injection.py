@@ -12,8 +12,8 @@
 - 留言板告示带署名；全部告示从新到旧注入全文，合计不超过 2000 字，超出
   的只列标题（PLAN 3.8.3）。
 
-这里只做纯渲染，不读盘、不依赖 AstrBot 事件；main.py 的开头块与
-core.recall 的召回块都调用同一套函数，保证两处呈现一致。
+这里只做纯渲染，不读盘、不依赖 AstrBot 事件；core.injection_flow 的
+开头块与 core.recall 的召回块都调用同一套函数，保证两处呈现一致。
 """
 
 from __future__ import annotations

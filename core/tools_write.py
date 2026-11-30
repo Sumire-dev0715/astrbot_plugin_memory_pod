@@ -215,7 +215,7 @@ def _refresh_after_tool_write(
         plugin.invalidate_scope(scope)
         return
     if created:
-        platform = plugin._notebook_platform(event)
+        platform = identity.platform_key(event)
         changed = set(names)
         for rt in plugin._sessions.values():
             if rt.index_pin_key:
