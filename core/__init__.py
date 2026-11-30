@@ -1,4 +1,4 @@
-"""鲸群记忆核心逻辑：不依赖 AstrBot，本包内全部可独立测试。
+"""鲸群记忆核心逻辑：可独立测试；工具层之外不依赖 AstrBot。
 
     tools_read.py    —— 聊天侧读取工具：memory_read、memory_search 的实现
     tools_write.py   —— 聊天侧写入工具：memory_write / edit / delete / now
