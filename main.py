@@ -70,7 +70,6 @@ from .core import (
     tools_write,
     turns,
     whisper_state,
-    writer,
 )
 from .web_api import MemoryDashboard
 
@@ -2228,11 +2227,6 @@ class MemoryPodPlugin(Star):
 
     # ------------------------------------------------------------ 写工具
 
-    # 写工具共用的辅助已经在 core/tools_write.py；下面这个入口留给还没迁出
-    # 的 memory_now，迁完后删除。
-    def _tool_disabled(self) -> str:
-        return tools_write._tool_disabled(self)
-
     def _bot_name(self, event: AstrMessageEvent) -> str:
         """留言板代发署名里的机器人名。
 
@@ -2347,68 +2341,7 @@ class MemoryPodPlugin(Star):
             expires(string): 到期时间，如 30分钟、11-28 20:00
             remove(int): 删第几条（按显示序号）；0 不删
         """
-        disabled = self._tool_disabled()
-        if disabled:
-            return disabled
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        platform, kind, _target = registry.parse_umo(umo)
-        if kind != registry.KIND_PRIVATE:
-            return "心情和近况只在私聊里记录；群聊里不显示，也不能写。"
-        platform = self._event_actor(event) or platform or self._platform_of(umo)
-        if not platform:
-            return "拿不到当前机器人的平台 ID，这次没有记录。"
-        try:
-            index = int(remove or 0)
-        except (TypeError, ValueError):
-            return "remove 必须是近况的序号（整数）；0 表示不删。"
-        mood_text = prompts.neutralize_forgery(" ".join((mood or "").split()))
-        status_text = prompts.neutralize_forgery(
-            " ".join((status or "").split())
-        )
-        problem = now_state.text_problem(mood_text) if mood_text else ""
-        if problem:
-            return f"心情没有写入：{problem}"
-        problem = now_state.text_problem(status_text) if status_text else ""
-        if problem:
-            return f"近况没有写入：{problem}"
-        moment = time.time()
-        expires_at = 0.0
-        if status_text and (expires or "").strip():
-            expires_at, error = now_state.parse_expires(
-                expires, moment, self.expiry_timezone()
-            )
-            if error:
-                return f"近况没有写入：{error}"
-        name = ""
-        try:
-            name = str(event.get_sender_name() or "").strip()
-        except Exception:  # noqa: BLE001 - 昵称只是显示用，取不到也能记
-            name = ""
-        where = now_state.where_label(name)
-        changes: list[str] = []
-        if index:
-            rt = await self._runtime(umo)
-            removed, message = self._now.remove_status(
-                platform, index, moment, rt.now_statuses
-            )
-            if not removed:
-                return message
-            changes.append(message)
-        if mood_text:
-            self._now.set_mood(platform, mood_text, moment, where)
-            changes.append("心情已更新。")
-        if status_text:
-            dropped = self._now.add_status(
-                platform, status_text, moment, where, expires_at
-            )
-            changes.append("近况已记下。")
-            if dropped is not None:
-                changes.append(
-                    f"近况已满 {now_state.MAX_STATUSES} 条，挤掉了最旧的一条。"
-                )
-        if not changes:
-            return "没有要更新的内容。"
-        return "".join(changes)
+        return await tools_write.memory_now(self, event, mood, status, expires, remove)
 
     # ============================================================ 管理指令
 

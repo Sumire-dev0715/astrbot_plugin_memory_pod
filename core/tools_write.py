@@ -19,6 +19,7 @@ main.py 只保留 ``@filter.llm_tool`` 注册入口与参数 docstring（AstrBot
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING
 
 from astrbot.api import logger
@@ -30,6 +31,9 @@ from . import (
     insights,
     journal,
     memstore,
+    now as now_state,
+    prompts,
+    registry,
     self_profile,
     whisper_state,
     writer,
@@ -610,3 +614,76 @@ async def memory_delete(
     if reason:
         lines.append(f"原因：{reason}")
     return "\n".join(lines)
+
+
+async def memory_now(
+    plugin: "MemoryPodPlugin",
+    event: AstrMessageEvent,
+    mood: str = "",
+    status: str = "",
+    expires: str = "",
+    remove: int = 0,
+) -> str:
+    """更新心情与近况，所有私聊共用，只在私聊生效。"""
+    disabled = _tool_disabled(plugin)
+    if disabled:
+        return disabled
+    umo = str(getattr(event, "unified_msg_origin", "") or "")
+    platform, kind, _target = registry.parse_umo(umo)
+    if kind != registry.KIND_PRIVATE:
+        return "心情和近况只在私聊里记录；群聊里不显示，也不能写。"
+    platform = plugin._event_actor(event) or platform or plugin._platform_of(umo)
+    if not platform:
+        return "拿不到当前机器人的平台 ID，这次没有记录。"
+    try:
+        index = int(remove or 0)
+    except (TypeError, ValueError):
+        return "remove 必须是近况的序号（整数）；0 表示不删。"
+    mood_text = prompts.neutralize_forgery(" ".join((mood or "").split()))
+    status_text = prompts.neutralize_forgery(
+        " ".join((status or "").split())
+    )
+    problem = now_state.text_problem(mood_text) if mood_text else ""
+    if problem:
+        return f"心情没有写入：{problem}"
+    problem = now_state.text_problem(status_text) if status_text else ""
+    if problem:
+        return f"近况没有写入：{problem}"
+    moment = time.time()
+    expires_at = 0.0
+    if status_text and (expires or "").strip():
+        expires_at, error = now_state.parse_expires(
+            expires, moment, plugin.expiry_timezone()
+        )
+        if error:
+            return f"近况没有写入：{error}"
+    name = ""
+    try:
+        name = str(event.get_sender_name() or "").strip()
+    except Exception:  # noqa: BLE001 - 昵称只是显示用，取不到也能记
+        name = ""
+    where = now_state.where_label(name)
+    changes: list[str] = []
+    if index:
+        rt = await plugin._runtime(umo)
+        removed, message = plugin._now.remove_status(
+            platform, index, moment, rt.now_statuses
+        )
+        if not removed:
+            return message
+        changes.append(message)
+    if mood_text:
+        plugin._now.set_mood(platform, mood_text, moment, where)
+        changes.append("心情已更新。")
+    if status_text:
+        dropped = plugin._now.add_status(
+            platform, status_text, moment, where, expires_at
+        )
+        changes.append("近况已记下。")
+        if dropped is not None:
+            changes.append(
+                f"近况已满 {now_state.MAX_STATUSES} 条，挤掉了最旧的一条。"
+            )
+    if not changes:
+        return "没有要更新的内容。"
+    return "".join(changes)
