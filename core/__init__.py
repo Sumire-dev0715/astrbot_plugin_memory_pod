@@ -1,5 +1,6 @@
 """鲸群记忆核心逻辑：不依赖 AstrBot，本包内全部可独立测试。
 
+    tools_read.py    —— 聊天侧读取工具：memory_read、memory_search 的实现
     tokens.py        —— token 估算（口径对齐 AstrBot 平台的字符启发式）
     context_stats.py —— 上下文统计：估算分项、提供商用量与 AstrBot 摘要
     turns.py         —— 消息内部记录判定与 AstrBot 口径的对话轮数
@@ -12,3 +13,6 @@
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘
     whisper_state.py —— 悄悄话按人授权：开 / 只读 / 无与一次性迁移
 """
+
+# 插件日志前缀：main.py 与 core.tools_* 共用，日志里要能认出是本插件
+LOG_PREFIX = "[memory_pod] "
