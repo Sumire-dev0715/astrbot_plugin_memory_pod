@@ -535,3 +535,78 @@ async def memory_edit(
         )
     )
     return "\n".join(lines)
+
+
+async def memory_delete(
+    plugin: "MemoryPodPlugin",
+    event: AstrMessageEvent,
+    scope: str,
+    file: str,
+    reason: str = "",
+) -> str:
+    """删除记忆文件：移入回收站，原因记进审计。"""
+    disabled = _tool_disabled(plugin)
+    if disabled:
+        return disabled
+    store, scope, refused = plugin._tool_store(event, scope)
+    if store is None:
+        return refused
+    raw_file = (file or "").strip()
+    denied = await _whisper_write_refusal(plugin, event, scope, raw_file)
+    if denied:
+        return denied
+    name = writer.normalize_file(raw_file)
+    if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(name):
+        return (
+            f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能删除；"
+            "要清空或改写请用 memory_write / memory_edit。"
+        )
+    files = await _tool_files(store)
+    file_types = await _tool_file_types(store)
+    sender_id, _ = plugin._sender_identity(event)
+    ops, skipped = writer.validate_operations(
+        [
+            {
+                "op": writer.OP_DELETE,
+                "scope": scope,
+                "file": name,
+                "reason": reason,
+            }
+        ],
+        files_by_scope={scope: files},
+        sender=sender_id,
+        admin=plugin._is_admin_event(event),
+        file_types_by_scope={scope: file_types},
+    )
+    if not ops:
+        return skipped[0] if skipped else "删除未通过校验。"
+    result = await writer.apply_operations(
+        {scope: store},
+        ops,
+        actor=plugin._event_actor(event),
+        source=sender_id,
+        audit=await plugin._audit_context(event),
+    )
+    if not result.ok:
+        return _failed_receipt(result)
+    actual = result.changes[0][1]
+    # 删除没有最新全文可附：钉在开头块里的档案要作废，不能继续注入；
+    # 删掉一条 agreement 同样要让所有会话马上不再看到它
+    existing = _existing_name(files, actual)
+    old_type = file_types.get(existing, "").lower()
+    _refresh_after_tool_write(
+        plugin,
+        event,
+        scope,
+        [actual],
+        refresh_all=old_type
+        in (memstore.AGREEMENT_TYPE, journal.JOURNAL_TYPE),
+    )
+    lines = [
+        f"已删除 {scope}/{actual}，已移入回收站，可恢复；"
+        "对应索引行已同步移除。"
+    ]
+    reason = " ".join((reason or "").split())
+    if reason:
+        lines.append(f"原因：{reason}")
+    return "\n".join(lines)

@@ -2228,45 +2228,10 @@ class MemoryPodPlugin(Star):
 
     # ------------------------------------------------------------ 写工具
 
-    # 写工具共用的辅助已经在 core/tools_write.py；下面几个入口留给还没迁出
-    # 的 memory_delete / memory_now，迁完后一并删除。
+    # 写工具共用的辅助已经在 core/tools_write.py；下面这个入口留给还没迁出
+    # 的 memory_now，迁完后删除。
     def _tool_disabled(self) -> str:
         return tools_write._tool_disabled(self)
-
-    async def _whisper_write_refusal(
-        self, event: AstrMessageEvent, scope: str, file: str
-    ) -> str:
-        return await tools_write._whisper_write_refusal(self, event, scope, file)
-
-    @staticmethod
-    async def _tool_files(store: memstore.ScopeStore) -> set[str]:
-        return await tools_write._tool_files(store)
-
-    @staticmethod
-    async def _tool_file_types(store: memstore.ScopeStore) -> dict[str, str]:
-        return await tools_write._tool_file_types(store)
-
-    @staticmethod
-    def _existing_name(files: set[str], name: str) -> str:
-        return tools_write._existing_name(files, name)
-
-    def _refresh_after_tool_write(
-        self,
-        event: AstrMessageEvent,
-        scope: str,
-        files: list[str] | None = None,
-        *,
-        refresh_all: bool = False,
-        created: bool = False,
-    ) -> None:
-        tools_write._refresh_after_tool_write(
-            self, event, scope, files,
-            refresh_all=refresh_all, created=created,
-        )
-
-    @staticmethod
-    def _failed_receipt(result: writer.ApplyResult) -> str:
-        return tools_write._failed_receipt(result)
 
     def _bot_name(self, event: AstrMessageEvent) -> str:
         """留言板代发署名里的机器人名。
@@ -2360,70 +2325,7 @@ class MemoryPodPlugin(Star):
             file(string): 要删除的文件名，可省略 .md
             reason(string): 删除原因，写进审计记录
         """
-        disabled = self._tool_disabled()
-        if disabled:
-            return disabled
-        store, scope, refused = self._tool_store(event, scope)
-        if store is None:
-            return refused
-        raw_file = (file or "").strip()
-        denied = await self._whisper_write_refusal(event, scope, raw_file)
-        if denied:
-            return denied
-        name = writer.normalize_file(raw_file)
-        if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(name):
-            return (
-                f"{self_profile.SELF_FILENAME} 是常驻开头块的固定文件，不能删除；"
-                "要清空或改写请用 memory_write / memory_edit。"
-            )
-        files = await self._tool_files(store)
-        file_types = await self._tool_file_types(store)
-        sender_id, _ = self._sender_identity(event)
-        ops, skipped = writer.validate_operations(
-            [
-                {
-                    "op": writer.OP_DELETE,
-                    "scope": scope,
-                    "file": name,
-                    "reason": reason,
-                }
-            ],
-            files_by_scope={scope: files},
-            sender=sender_id,
-            admin=self._is_admin_event(event),
-            file_types_by_scope={scope: file_types},
-        )
-        if not ops:
-            return skipped[0] if skipped else "删除未通过校验。"
-        result = await writer.apply_operations(
-            {scope: store},
-            ops,
-            actor=self._event_actor(event),
-            source=sender_id,
-            audit=await self._audit_context(event),
-        )
-        if not result.ok:
-            return self._failed_receipt(result)
-        actual = result.changes[0][1]
-        # 删除没有最新全文可附：钉在开头块里的档案要作废，不能继续注入；
-        # 删掉一条 agreement 同样要让所有会话马上不再看到它
-        existing = self._existing_name(files, actual)
-        old_type = file_types.get(existing, "").lower()
-        self._refresh_after_tool_write(
-            event,
-            scope,
-            [actual],
-            refresh_all=old_type
-            in (memstore.AGREEMENT_TYPE, journal.JOURNAL_TYPE),
-        )
-        lines = [
-            f"已删除 {scope}/{actual}，已移入回收站，可恢复；"
-            "对应索引行已同步移除。"
-        ]
-        reason = " ".join((reason or "").split())
-        if reason:
-            lines.append(f"原因：{reason}")
-        return "\n".join(lines)
+        return await tools_write.memory_delete(self, event, scope, file, reason)
 
     @filter.llm_tool(name="memory_now")
     async def memory_now(
