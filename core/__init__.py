@@ -1,4 +1,7 @@
-"""鲸群记忆核心逻辑：可独立测试；工具层之外不依赖 AstrBot。
+"""鲸群记忆核心逻辑：以插件实例为入口，脱离 AstrBot 装饰器也可测试。
+
+记忆库、索引、渲染与判断不依赖 AstrBot；注入编排、运行态、提供商调用与
+状态文本通过插件实例取平台能力，函数第一个参数都是插件实例。
 
     tools_read.py    —— 聊天侧读取工具：memory_read、memory_search 的实现
     tools_write.py   —— 聊天侧写入工具：memory_write / edit / delete / now
@@ -14,7 +17,7 @@
     injection.py     —— 注入视图：去 frontmatter、头尾瘦身、标题与档案区
     injection_flow.py —— 请求前注入编排：开头块、召回、近况与提醒
     session_view.py  —— 会话运行时：开头块快照、刷新条件与 LRU 表
-    runtime.py       —— 运行态支撑：会话统计落盘、快照作废与后台清理
+    runtime.py       —— 运行态支撑：会话统计落盘、快照作废、后台清理与遗忘
     provider.py      —— 模型提供商调用、AstrBot 配置与上下文窗口
     status.py        —— /mb_status 状态文本与只读上下文估算
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘

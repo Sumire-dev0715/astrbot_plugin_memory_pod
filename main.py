@@ -4,10 +4,11 @@
 完全交给 AstrBot 的「上下文管理策略」，插件不再改动对话历史。
 
 分层约定：
-    main.py     —— 平台适配层（本文件）：钩子、LLM 工具、指令、provider 调用
+    main.py     —— 平台适配层（本文件）：生命周期、钩子/工具/指令注册与
+                   分发，以及测试与管理页按名字调用的薄包装
     web_api.py  —— WebUI 记忆管理页的后端接口（页面在 pages/memory）
-    core/       —— 纯逻辑：三层记忆库、索引、召回、token 估算、上下文统计、
-                   会话登记、记忆整理
+    core/       —— 插件逻辑：三层记忆库、索引、召回、注入编排、运行态、
+                   提供商调用、上下文统计、会话登记、记忆整理
 
 注入位置（PLAN 3.8.1，依据 AstrBot 4.29.4 源码）：
 - 记忆规范（静态指令）接在 req.system_prompt 后面。AstrBot 把它作为开头
@@ -59,7 +60,6 @@ from .core import (
     registry,
     runtime,
     self_profile,
-    session_view,
     status,
     tidy,
     tools_read,
@@ -80,8 +80,7 @@ def resolve_tidy_timeout(prompt: str, setting: dict | None) -> float | None:
 SCOPE_ARG_ERROR = "scope 参数必须是 board、notebook 或 whisper。"
 # 配置页把这几个开关收在「长期记忆」分组下（为了缩进），读配置时兼容两种写法
 CONFIG_GROUP = "memory"
-# 遗忘扫描：每个作用域目录至多每隔这么久扫一次（秒）；默认多久没用到算遗忘（天）
-FORGET_SWEEP_INTERVAL = 6 * 3600
+# 默认多久没用到算遗忘（天）
 FORGET_DEFAULT_DAYS = 90
 # 召回块与写记忆提醒的 _no_save 数据声明；同一条请求被重复处理时据此避免重复追加。
 RECALL_MARKER = injection_flow.RECALL_MARKER
@@ -668,56 +667,12 @@ class MemoryPodPlugin(Star):
     # ============================================================ 遗忘
 
     def _maybe_forget(self, event: AstrMessageEvent, now: float) -> None:
-        """遗忘扫描：本会话涉及的每个作用域目录至多每隔一段时间扫一次，后台进行。"""
-        if not self._forgetting_on():
-            return
-        umo = str(event.unified_msg_origin)
-        # (作用域, 会话目录名, store)；留言板与小本本对所有会话可见，
-        # 遗忘后作废全部开头块；悄悄话只作废这一段对话。
-        targets: list[tuple[str, str, memstore.ScopeStore]] = [
-            (memstore.SCOPE_WHISPER, memstore.safe_key(umo), self._whisper_scope(umo)),
-            (
-                memstore.SCOPE_NOTEBOOK,
-                "",
-                self._notebook_scope(event),
-            ),
-            (memstore.SCOPE_BOARD, "", self._board_scope()),
-        ]
-        due = [
-            (scope, key, store)
-            for scope, key, store in targets
-            if now - self._last_sweep.get(store.root, 0.0) >= FORGET_SWEEP_INTERVAL
-        ]
-        if not due:
-            return
-        for _, _, store in due:
-            self._last_sweep[store.root] = now
-        runtime.spawn(self, self._forget_sweep(due, now), f"forget:{umo}")
+        runtime.maybe_forget(self, event, now)
 
     async def _forget_sweep(
         self, targets: list[tuple[str, str, memstore.ScopeStore]], now: float
     ) -> int:
-        """对给定作用域做一次遗忘扫描，返回遗忘的文件总数。"""
-        max_idle = self._forget_after_days() * 86400.0
-        total = 0
-        for scope, key, store in targets:
-            try:
-                forgotten = await store.forget_stale(max_idle, now)
-            except Exception:  # noqa: BLE001 - 遗忘失败不影响对话
-                logger.warning(LOG_PREFIX + f"遗忘扫描失败：{store.root}", exc_info=True)
-                continue
-            if not forgotten:
-                continue
-            total += len(forgotten)
-            logger.info(
-                LOG_PREFIX
-                + f"{store.layer}/{store.root.name} 遗忘了 {len(forgotten)} 条"
-                f"长期未用的记忆：{', '.join(forgotten)}"
-            )
-            self.invalidate_scope(scope, key or None)
-            # 钉在私聊开头块的档案要单独作废，否则遗忘后还继续注入。
-            runtime.invalidate_pinned(self, scope, forgotten)
-        return total
+        return await runtime.forget_sweep(self, targets, now)
 
     # ============================================================ 角色判定
 

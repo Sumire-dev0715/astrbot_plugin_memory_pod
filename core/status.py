@@ -19,7 +19,15 @@ from typing import TYPE_CHECKING
 
 from astrbot.api import logger
 
-from . import LOG_PREFIX, context_stats, insights, recall, tokens
+from . import (
+    LOG_PREFIX,
+    context_stats,
+    injection_flow,
+    insights,
+    recall,
+    runtime,
+    tokens,
+)
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
@@ -57,7 +65,7 @@ async def estimate_live(
     estimator = tokens.TokenEstimator()
     block = ""
     if memory_on:
-        block = await plugin._index_block(rt, event) or ""
+        block = await injection_flow.index_block(plugin, rt, event) or ""
     # 工具声明取全局工具管理器里的启用工具（近似请求现场的 func_tool）
     try:
         toolset = plugin.context.get_llm_tool_manager().get_full_tool_set()
@@ -106,7 +114,7 @@ async def status_lines(
 ) -> list[str]:
     """组装 ``/mb_status`` 的正文行；不负责发送。"""
     umo = str(event.unified_msg_origin)
-    rt = await plugin._runtime(umo)
+    rt = await runtime.get_runtime(plugin, umo)
     context = await plugin.context_status(umo)
     window = context["window"]
     window_note = context["windowNote"]
@@ -121,7 +129,7 @@ async def status_lines(
         logger.debug(LOG_PREFIX + "小本本长文件扫描失败", exc_info=True)
         long_files = []
     stats = rt.stats
-    summary = await plugin.astrbot_summary(umo)
+    summary = await astrbot_summary(plugin, umo)
 
     estimate_lines: list[str] = []
     if stats.estimate > 0:

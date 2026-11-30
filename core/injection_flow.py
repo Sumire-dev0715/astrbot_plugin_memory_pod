@@ -78,9 +78,9 @@ async def process_request(
     if not handoff and getattr(req, "conversation", None) is None and not (req.contexts or []):
         return
     # 交接审阅使用目标会话的记忆，运行状态独立于目标的真实聊天。
-    rt = RuntimeSession() if handoff else await plugin._runtime(umo)
+    rt = RuntimeSession() if handoff else await runtime.get_runtime(plugin, umo)
     now = time.time()
-    if not handoff and plugin._touch_registry(event, umo):
+    if not handoff and runtime.touch_registry(plugin, event, umo):
         await runtime.flush_registry(plugin)
     # 只读地看一眼 AstrBot 交给我们的历史：插件不改写 req.contexts
     contexts = [m for m in (req.contexts or []) if isinstance(m, dict)]
@@ -131,9 +131,9 @@ async def process_request(
         plugin._schedule_history_cleanup()
         # 被遗忘的身份必选档案先恢复，开头块和本轮召回才能拿到全文；
         # 也要赶在遗忘扫描之前，恢复会记为刚用过，不能再被扫出去
-        await plugin._restore_identities(event, umo, query)
+        await restore_identities(plugin, event, umo, query)
         # ---- 遗忘扫描：长期没用到的记忆退出索引与召回（后台，按目录节流） ----
-        plugin._maybe_forget(event, now)
+        runtime.maybe_forget(plugin, event, now)
 
     # ---- 开头块（对话内快照；新对话、历史开头变化、WebUI 改动后重读） ----
     opening = ""
@@ -202,11 +202,12 @@ async def process_request(
         request_at=now,
     )
     # 统计随状态落盘，重启/重载插件后 /mb_status 与面板仍能看到上一次的构成
-    await plugin._save_stats(umo)
+    await runtime.save_stats(plugin, umo)
 
     # ---- 写记忆提醒：每 N 轮一次，以及 AstrBot 截断/压缩之前一次 ----
     if memory_on:
-        await plugin._maybe_remind(
+        await maybe_remind(
+            plugin,
             req,
             rt,
             umo,
@@ -490,7 +491,7 @@ async def index_block(
             rt.seen.update(rt.index_seen)
         return rt.index_block
     umo = str(getattr(event, "unified_msg_origin", "") or "")
-    notices = await plugin._board_notices(now)
+    notices = await board_notices(plugin, now)
     board_text = injection.render_board_notices(notices)
     notebook_scope = plugin._notebook_scope(event)
     notebook_snap = await notebook_scope.load_index()
@@ -630,7 +631,7 @@ async def board_notices(
         if content is None:
             continue
         doc = memstore.parse_memory(content)
-        if plugin.notice_expired(doc.expires, now):
+        if notice_expired(plugin, doc.expires, now):
             continue
         notices.append(
             injection.BoardNotice(

@@ -1,4 +1,4 @@
-"""插件运行态：会话运行时、上下文统计持久化与后台清理调度。
+"""插件运行态：会话运行时、上下文统计持久化与后台维护。
 
 ``RuntimeSession`` 本身与快照刷新条件在 ``core.session_view``；这里负责
 把它接进插件实例：
@@ -7,7 +7,7 @@
 - 作废开头块快照：WebUI 改动、工具写入、删除与遗忘都从这里通知；
 - 上下文统计的读、写与落盘路径；
 - 会话登记簿的触摸与落盘；
-- 历史与回收站的定时清理，以及后台任务的统一登记。
+- 历史与回收站的定时清理、遗忘扫描，以及后台任务的统一登记。
 
 这些都是插件生命周期里的基础设施，不涉及具体对话内容；函数第一个参数
 是插件实例，由它提供数据目录、作用域存储与运行时表。
@@ -25,6 +25,9 @@ from astrbot.api import logger
 
 from . import LOG_PREFIX, context_stats, history, memstore, session_view
 from .session_view import RuntimeSession
+
+# 遗忘扫描：每个作用域目录至多每隔这么久扫一次（秒）
+FORGET_SWEEP_INTERVAL = 6 * 3600
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
@@ -205,3 +208,65 @@ async def flush_registry(plugin: "MemoryPodPlugin") -> None:
         await asyncio.to_thread(plugin._registry.flush)
     except OSError as exc:
         logger.warning(LOG_PREFIX + f"会话登记簿写盘失败：{exc}")
+
+
+def maybe_forget(
+    plugin: "MemoryPodPlugin", event: "AstrMessageEvent", now: float
+) -> None:
+    """遗忘扫描：本会话涉及的每个作用域目录至多每隔一段时间扫一次，后台进行。"""
+    if not plugin._forgetting_on():
+        return
+    umo = str(event.unified_msg_origin)
+    # (作用域, 会话目录名, store)；留言板与小本本对所有会话可见，
+    # 遗忘后作废全部开头块；悄悄话只作废这一段对话。
+    targets: list[tuple[str, str, memstore.ScopeStore]] = [
+        (
+            memstore.SCOPE_WHISPER,
+            memstore.safe_key(umo),
+            plugin._whisper_scope(umo),
+        ),
+        (
+            memstore.SCOPE_NOTEBOOK,
+            "",
+            plugin._notebook_scope(event),
+        ),
+        (memstore.SCOPE_BOARD, "", plugin._board_scope()),
+    ]
+    due = [
+        (scope, key, store)
+        for scope, key, store in targets
+        if now - plugin._last_sweep.get(store.root, 0.0) >= FORGET_SWEEP_INTERVAL
+    ]
+    if not due:
+        return
+    for _, _, store in due:
+        plugin._last_sweep[store.root] = now
+    spawn(plugin, forget_sweep(plugin, due, now), f"forget:{umo}")
+
+
+async def forget_sweep(
+    plugin: "MemoryPodPlugin",
+    targets: list[tuple[str, str, memstore.ScopeStore]],
+    now: float,
+) -> int:
+    """对给定作用域做一次遗忘扫描，返回遗忘的文件总数。"""
+    max_idle = plugin._forget_after_days() * 86400.0
+    total = 0
+    for scope, key, store in targets:
+        try:
+            forgotten = await store.forget_stale(max_idle, now)
+        except Exception:  # noqa: BLE001 - 遗忘失败不影响对话
+            logger.warning(LOG_PREFIX + f"遗忘扫描失败：{store.root}", exc_info=True)
+            continue
+        if not forgotten:
+            continue
+        total += len(forgotten)
+        logger.info(
+            LOG_PREFIX
+            + f"{store.layer}/{store.root.name} 遗忘了 {len(forgotten)} 条"
+            f"长期未用的记忆：{', '.join(forgotten)}"
+        )
+        plugin.invalidate_scope(scope, key or None)
+        # 钉在私聊开头块的档案要单独作废，否则遗忘后还继续注入。
+        invalidate_pinned(plugin, scope, forgotten)
+    return total
