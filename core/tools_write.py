@@ -1,7 +1,8 @@
 """聊天侧写入工具：memory_write、memory_edit、memory_delete、memory_now。
 
-main.py 只保留 ``@filter.llm_tool`` 注册入口与参数 docstring（AstrBot 用它
-生成工具 schema）；本模块负责写入类工具的校验与实现：
+main.py 只保留 ``@filter.llm_tool`` 注册入口、参数 docstring（AstrBot 用它
+生成工具 schema）和平台适配用的 ``_bot_name``；本模块负责写入类工具的
+校验与实现：
 
 - 写前的统一拦截：插件停用、日记只能写小本本、悄悄话授权不足时的
   拒绝回执与拒绝审计；
@@ -12,8 +13,8 @@ main.py 只保留 ``@filter.llm_tool`` 注册入口与参数 docstring（AstrBot
 - 删除的保护规则与 memory_now 的心情、近况写入。
 
 这里不依赖 AstrBot 装饰器；函数第一个参数是插件实例，用它取作用域
-存储、运行时快照与会话身份。工具方法的 docstring 与签名留在 main.py，
-对外 schema 不变。
+存储、运行时快照、会话身份、审计上下文、心情近况状态与写后快照失效
+等插件辅助。工具方法的 docstring 与签名留在 main.py，对外 schema 不变。
 """
 
 from __future__ import annotations
