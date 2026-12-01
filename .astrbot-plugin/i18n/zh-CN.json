@@ -204,6 +204,7 @@
       "danglingNotice": "正文里的链接指向不存在的记忆：{files}",
       "bodyEmpty": "正文是空的",
       "openLink": "打开这条记忆",
+      "linkForgotten": "这条记忆已经遗忘",
       "linkMissing": "这条记忆不存在",
       "purgeFile": "彻底删除（含历史）",
       "purgeFileHint": "有人要求忘掉自己的信息时用：连同历史版本和回收站里的副本一起删掉，无法恢复。",

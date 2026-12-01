@@ -37,10 +37,21 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
   await until(() => /plans\.md/.test(text($("[data-detail-heading]"))) && $(".pane-detail .md"), "plans.md 详情");
   const detail = $(".pane-detail");
   assert(/小明/.test(text(detail)) && /群聊「合成测试群」/.test(text(detail)), "详情里来源含说话人和群名（审计）: " + text($(".meta-grid", detail)));
-  assert($$(".md-wiki.is-missing", detail).length === 1, "悬空的 [[missing-file]] 标成不可点");
+  const missing = $("span.md-wiki.is-missing", detail);
+  assert(missing && missing.getAttribute("title") === "这条记忆不存在", "悬空的 [[missing-file]] 标成不可点");
+  const forgotten = $("button.md-wiki.is-forgotten", detail);
+  assert(forgotten && forgotten.getAttribute("title") === "这条记忆已经遗忘", "已遗忘的人物档案仍然可点击");
+  click(forgotten);
+  await until(() => $(".overlay .viewer"), "从链接打开遗忘详情");
+  assert(text($(".overlay")).includes("user-10009.md"), "打开链接指向的人物档案");
+  assert(text($(".overlay .viewer")).includes("喜欢橘猫"), "展示已遗忘档案的正文");
+  assert(p.lastCall("forgotten/file").params.file === "user-10009.md", "从遗忘详情接口读取档案");
+  assert(!p.lastCall("forgotten/restore"), "查看不会恢复遗忘档案");
+  click(find(".overlay button", "关闭"));
+  await until(() => !$(".overlay"), "关闭遗忘详情");
   assert($$("input[type=checkbox], .md-task", detail).length >= 0, "任务列表渲染");
   console.log("  任务项:", $$(".md-task-item", detail).length);
-  click($$("button.md-wiki", detail)[0]);
+  click($("button.md-wiki:not(.is-forgotten)", detail));
   await until(() => /user-10001\.md/.test(text($("[data-detail-heading]"))), "点 [[user-10001]] 打开人物档案");
 
   section("B3 新建：人物档案命名校验");

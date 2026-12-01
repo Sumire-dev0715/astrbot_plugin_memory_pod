@@ -255,6 +255,7 @@
       "danglingNotice": "Links in the text point to memories that do not exist: {files}",
       "bodyEmpty": "The text is empty",
       "openLink": "Open this memory",
+      "linkForgotten": "This memory has been forgotten",
       "linkMissing": "This memory does not exist",
       "purgeFile": "Delete permanently (with history)",
       "purgeFileHint": "For when someone asks to be forgotten: deletes the file together with its history versions and trash copies, and cannot be undone.",

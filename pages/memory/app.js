@@ -72,7 +72,7 @@
           "div",
           { class: "brand" },
           h("span", { class: "brand-mark", "aria-hidden": "true" }, icon("notebook")),
-          h("div", { class: "brand-text" }, h("h1", { class: "brand-title" }, t("title")), h("p", { class: "brand-sub" }, t("subtitle")))
+          h("div", { class: "brand-text" }, h("p", { class: "brand-sub" }, t("subtitle")), h("h1", { class: "brand-title" }, t("title")))
         ),
         els.nav,
         h("div", { class: "topbar-actions" }, els.refresh)

@@ -1184,6 +1184,16 @@
     return h("div", { class: "meta-item" }, h("dt", null, label), h("dd", null, value));
   }
 
+  async function viewForgotten(r, row, restore) {
+    const data = await ui.apiGet("forgotten/file", { scope: r.scope, key: r.key, file: row.file });
+    openViewer({
+      title: row.file,
+      meta: t("forgottenAt", { time: ui.fmtTime(data.forgottenAt || row.forgottenAt) }),
+      content: data.content || "",
+      actions: restore ? [{ label: t("restore"), kind: "primary", icon: "restore", run: restore }] : [],
+    });
+  }
+
   function wikiRenderer(view, r) {
     return function (target) {
       const name = normalizeName(target);
@@ -1191,6 +1201,23 @@
         return h(
           "button",
           { type: "button", class: "md-wiki", title: t("openLink"), onclick: function () { openFile(view, name); } },
+          icon("link"),
+          target
+        );
+      }
+      const data = scopeData(r);
+      const forgotten = data && (data.forgotten || []).find(function (row) { return row.file === name; });
+      if (forgotten) {
+        const label = t("linkForgotten");
+        return h(
+          "button",
+          {
+            type: "button",
+            class: "md-wiki is-forgotten",
+            title: label,
+            "aria-label": target + " · " + label,
+            onclick: action(function () { return viewForgotten(r, forgotten); }),
+          },
           icon("link"),
           target
         );
@@ -1244,12 +1271,12 @@
     const bodyText = d.body || "";
     return [
       notices,
-      fileMeta(r, d),
       h(
         "section",
         { class: "doc", "aria-label": t("fieldBody") },
         bodyText.trim() ? MP.markdown.render(bodyText, { wiki: wikiRenderer(view, r) }) : ui.emptyState({ title: t("bodyEmpty"), compact: true })
       ),
+      fileMeta(r, d),
     ];
   }
 
@@ -2662,16 +2689,6 @@
       return true;
     }
 
-    async function viewForgotten(row) {
-      const data = await ui.apiGet("forgotten/file", { scope: r.scope, key: r.key, file: row.file });
-      openViewer({
-        title: row.file,
-        meta: t("forgottenAt", { time: ui.fmtTime(data.forgottenAt || row.forgottenAt) }),
-        content: data.content || "",
-        actions: [{ label: t("restore"), kind: "primary", icon: "restore", run: function () { return restoreForgotten(row); } }],
-      });
-    }
-
     async function deleteForgotten(row) {
       const ok = await confirmAndPost({
         confirm: {
@@ -2771,7 +2788,9 @@
                 row.uses ? t("usageLine", { time: ui.fmtRel(row.lastUsed), n: row.uses }) : t("neverUsed"),
               ],
               [
-                smallBtn(t("view"), "eye", function () { return viewForgotten(row); }),
+                smallBtn(t("view"), "eye", function () {
+                  return viewForgotten(r, row, function () { return restoreForgotten(row); });
+                }),
                 smallBtn(t("restore"), "restore", function () { return restoreForgotten(row); }),
                 smallBtn(t("delete"), "trash", function () { return deleteForgotten(row); }, "danger-ghost"),
               ]
