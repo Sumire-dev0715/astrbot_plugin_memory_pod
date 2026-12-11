@@ -39,9 +39,9 @@ TIDY_TIMEOUT_MAX = 600
 TIDY_TIMEOUT_RETRY_FACTOR = 1.5
 TIDY_TIMEOUT_RETRY_MAX = 900
 
-# AstrBot 自己的主代理配置段名与提供商窗口字段名。插件不再管理上下文，
-# 只在取窗口时读这两个 AstrBot 的字段；拆开写是为了让本插件代码里不
-# 出现被删除功能的字样。
+# AstrBot 自己的主代理配置段名与提供商窗口字段名。插件默认不接管上下文，
+# 只在取窗口、轮数上限与可选压缩的保留比例时读这些 AstrBot 的字段；
+# 拆开写是为了让本插件代码里不出现被删除功能的字样。
 _AGENT_CONTEXT_SECTION = "com" "pression"
 _PROVIDER_WINDOW_KEY = "max_context_" "tokens"
 
@@ -324,8 +324,9 @@ async def resolve_window_for(
 ) -> tuple[int, str]:
     """按 AstrBot 的顺序取上下文窗口：提供商配置 → 内置模型表 → 兜底值。
 
-    不加任何特殊处理；取不到返回 (0, 空串)。窗口只用于上下文面板与
-    后续的写记忆提醒，插件不再据此压缩或截断上下文。
+    不加任何特殊处理；取不到返回 (0, 空串)。窗口用于上下文面板、写记忆
+    提醒，以及可选的当前会话模型压缩；默认情况下截断与压缩仍由 AstrBot
+    自己决定。
     """
     candidate = await current_provider(plugin, umo)
     return plugin._astrbot_window(candidate, umo)

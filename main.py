@@ -1,7 +1,9 @@
 """鲸群记忆 —— 为 AstrBot 重新设计的长期记忆系统。
 
 核心理念：真相在磁盘，上下文只带索引，细节按需取回；上下文的截断与压缩
-完全交给 AstrBot 的「上下文管理策略」，插件不再改动对话历史。
+默认完全交给 AstrBot 的「上下文管理策略」。可选的「用当前会话模型压缩
+上下文」打开后，插件会在 AstrBot 压缩之前先用当前模型写摘要，失败时仍由
+AstrBot 兜底。
 
 分层约定：
     main.py     —— 平台适配层（本文件）：生命周期、钩子/工具/指令注册与
@@ -45,6 +47,7 @@ from astrbot.api.star import Context, Star, StarTools
 
 from .core import (
     LOG_PREFIX,
+    compression,
     context_stats,
     history,
     identity,
@@ -573,7 +576,8 @@ class MemoryPodPlugin(Star):
         self, event: AstrMessageEvent, req: ProviderRequest
     ):
         """请求前的介入点：记忆规范接进系统提示词，开头块与召回块作为本轮
-        用户消息的附加内容。AstrBot 之后如何截断、压缩上下文由它自己决定。"""
+        用户消息的附加内容。默认由 AstrBot 自己决定如何截断、压缩上下文；
+        打开「用当前会话模型压缩上下文」后由 on_agent_begin 钩子先写摘要。"""
         try:
             await injection_flow.process_request(self, event, req)
         except Exception:  # noqa: BLE001 - 插件缺陷不能拖垮 LLM 请求链路
@@ -743,6 +747,17 @@ class MemoryPodPlugin(Star):
     async def record_usage(self, event: AstrMessageEvent, resp: LLMResponse):
         """provider 返回真实用量时记下来，供 /mb_status 与上下文面板展示。"""
         await provider.record_usage(self, event, resp)
+
+    @filter.on_agent_begin()
+    async def compress_context_by_session_model(
+        self, event: AstrMessageEvent, run_context
+    ):
+        """上下文接近上限时，用当前会话模型写摘要并替换 run_context.messages。
+
+        AstrBot 的 ContextManager 在这个钩子之后才截断或压缩；摘要失败时
+        core.compression 不替换，交给 AstrBot 自己兜底。
+        """
+        await compression.maybe_compress(self, event, run_context)
 
     @filter.on_agent_done()
     async def suppress_silence_reply(
