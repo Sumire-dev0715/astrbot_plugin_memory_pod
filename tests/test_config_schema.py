@@ -25,6 +25,7 @@ def test_schema_has_exactly_the_remaining_configs():
     expected = {
         "enable_memory",
         "enable_silence",
+        "compression_by_session_model",
         "recall_max_files",
         "recall_full_files",
         "memory_reminder_turns",
@@ -120,6 +121,17 @@ def test_silence_is_on_by_default_and_follows_the_memory_switch():
     assert schema["default"] is True
     assert schema["condition"] == {"enable_memory": True}
     assert "沉默未启用" in schema["hint"]
+
+
+def test_session_model_compression_is_off_by_default_and_has_no_model_setting():
+    schema = items()["compression_by_session_model"]
+    assert schema["type"] == "bool"
+    assert schema["default"] is False
+    assert schema["condition"] == {"enable_memory": True}
+    assert "默认关闭" in schema["hint"]
+    assert "当前会话模型" in schema["hint"]
+    assert "摘要失败或为空时不替换" in schema["hint"]
+    assert "压缩模型配置" in schema["hint"]
 
 
 def test_dependent_configs_use_condition_so_the_page_can_hide_them():

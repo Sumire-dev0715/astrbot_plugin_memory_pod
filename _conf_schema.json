@@ -19,6 +19,15 @@
         "hint": "开启后，聊天模型可以调用 silence 结束当前回合，不产生回复正文。这一轮已经执行过的记忆写入与工具调用会保留在会话历史里，下一轮模型仍能看到。关闭后调用 silence 只会得到「沉默未启用」的回执，本轮照常继续。",
         "default": true
       },
+      "compression_by_session_model": {
+        "condition": {
+          "enable_memory": true
+        },
+        "description": "用当前会话模型压缩上下文",
+        "type": "bool",
+        "hint": "默认关闭。开启后，上下文估算超过窗口的 70%、或达到 AstrBot 轮数上限减 2 时，插件用当前会话模型带着完整上下文写一份摘要，再交给 AstrBot 的压缩器做切分与保留最近轮次；摘要失败或为空时不替换，仍由 AstrBot 自己截断或压缩。不新增压缩模型配置，用的就是当前对话的模型。",
+        "default": false
+      },
       "recall_max_files": {
         "condition": {
           "enable_memory": true

@@ -16,6 +16,10 @@
         "description": "Enable the silence tool",
         "hint": "When on, the chat model can call silence to end the current turn without producing a reply text. Tool calls and memory writes already made during the turn stay in the conversation history and are visible to the model next turn. When off, calling silence only returns \"silence is not enabled\" and the turn continues as usual."
       },
+      "compression_by_session_model": {
+        "description": "Compact context with the current session model",
+        "hint": "Off by default. When on, once the estimated context passes 70% of the window or approaches AstrBot's turn limit, the plugin asks the current session model to summarize the full live context, then hands the summary to AstrBot's compressor for round splitting and keeping the most recent turns. If the summary fails or is empty the messages are left alone and AstrBot's own truncation or compaction still applies. There is no separate compression-model setting: the current chat model is used."
+      },
       "recall_max_files": {
         "description": "Max memories recalled per turn",
         "hint": "Before each message, the most relevant memories are attached. One file contributes at most 3000 characters, 9000 in total. Set 0 to turn recall off; memory_search still works when needed."
