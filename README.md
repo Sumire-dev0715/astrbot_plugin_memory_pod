@@ -18,7 +18,7 @@ AstrBot 的长期记忆插件。记忆存成本地的 Markdown 文件，不需�
 
 ## 安装
 
-在 AstrBot WebUI 里用本仓库地址安装，或者把仓库克隆到 `data/plugins/astrbot_plugin_memory_pod`。插件只用 Python 标准库和 AstrBot 的插件接口，没有第三方依赖。开发和测试用的是 AstrBot 4.29.4，记忆管理页需要 4.24.1 及以上。
+在 AstrBot WebUI 里用本仓库地址安装，或者把仓库克隆到 `data/plugins/astrbot_plugin_memory_pod`。插件只用 Python 标准库和 AstrBot 的插件接口，没有第三方依赖。开发和测试用的是 AstrBot 4.30.3（同时兼容 4.29.4 的关键接口），记忆管理页需要 4.24.1 及以上。
 
 装好就能用，不需要改 AstrBot 的任何设置。默认按 AstrBot 的「上下文管理策略」截断或压缩；也可以打开「用当前会话模型压缩上下文」，让当前模型在 AstrBot 压缩之前先写一份摘要，失败时仍由 AstrBot 兜底（长期记忆总开关关闭时这个功能也不生效）。
 
