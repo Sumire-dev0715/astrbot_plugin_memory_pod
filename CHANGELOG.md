@@ -7,7 +7,7 @@
 - 新增配置 `compression_by_session_model`，默认关闭。打开后，插件在 `on_agent_begin`（AstrBot 的 ContextManager 之前）检查 `run_context.messages`：估算超过窗口的 70%，或达到 AstrBot 轮数上限减 2 时，用当前会话模型带着完整现场（system + 旧历史 + 本轮用户消息 + 插件附加块）写一份摘要。窗口取不到就跳过，不新增任何“专门压缩模型”的配置。
 - 摘要调用通过代理提供商完成：`provider_config` 跟随真实提供商的 `modalities`，`get_model` 返回真实模型名；压缩器传来的旧轮次会被忽略，代理改用完整现场加一条内部指令调用真实提供商，不传工具。内部指令要求只输出摘要、不回复用户，保留关系、情绪、约定和未完成话题，不复述最后一条用户消息，也不把指令写进摘要。
 - 复用 AstrBot 的 `LLMSummaryCompressor` 做轮次切分、摘要格式与最近原文保留；`keep_recent_ratio` 读 AstrBot 配置里的 `compression.keep_recent_ratio`，缺省 0.15。摘要成功才替换 `run_context.messages`，失败或空摘要不替换，交给 AstrBot 自己截断或压缩；压缩后仍超过窗口的 82% 时日志会记一行，可能由 AstrBot 再压一次。
-- AstrBot 内部模块的导入都包在 `try` 里，导入失败时钩子 no-op，插件照常加载。沉默工具的“保留历史”语义不变：压缩只替换旧历史，不主动删除本轮的 `silence` / `memory_write` 工具调用和结果。
+- AstrBot 内部模块的导入都包在 `try` 里，导入失败时钩子 no-op，插件照常加载。沉默工具的“保留历史”语义不变：压缩只替换旧历史，最近轮次里的 `silence` / `memory_write` 工具调用和结果由 AstrBot 压缩器整轮保留。
 - 新增 `tests/test_compression.py`，用 fake 的压缩器与提供商覆盖关闭、低于阈值、成功替换、失败不替换、代理只返回摘要文本与工具调用保留；`tests/support.py`、配置 schema 与提示词体积测试同步更新。
 
 ## v2.4.0-dev.4
