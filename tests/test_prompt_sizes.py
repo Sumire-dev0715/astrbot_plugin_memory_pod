@@ -21,6 +21,7 @@ def test_collect_sizes_has_required_fields():
         "memory_edit",
         "memory_delete",
         "memory_now",
+        "silence",
     }
     assert sizes["guidance"] > 0
     assert sizes["tool_total"] == sum(
@@ -47,6 +48,14 @@ def test_collect_sizes_has_required_fields():
     # AstrBot 的 description 包含短描述与长描述，不能只量第一段
     assert sizes["tools"]["memory_write"]["description"] > 38
     assert sizes["tools"]["memory_edit"]["description"] > 100
+
+
+def test_silence_tool_schema_has_no_parameters():
+    from support import main
+
+    schema = prompt_sizes.tool_schema(main.MemoryPodPlugin.silence)["function"]
+    assert schema["name"] == "silence"
+    assert schema["parameters"] == {"type": "object", "properties": {}}
 
 
 def test_search_filters_are_optional_and_described_in_tool_schema():

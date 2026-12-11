@@ -24,6 +24,7 @@ def items():
 def test_schema_has_exactly_the_remaining_configs():
     expected = {
         "enable_memory",
+        "enable_silence",
         "recall_max_files",
         "recall_full_files",
         "memory_reminder_turns",
@@ -60,6 +61,7 @@ def test_enable_memory_hint_names_three_layers_and_current_tools():
         "memory_edit",
         "memory_delete",
         "memory_now",
+        "silence",
     ):
         assert name in hint
     for layer in ("留言板", "小本本", "悄悄话"):
@@ -110,6 +112,14 @@ def test_english_consolidate_all_hint_has_no_global_scope():
     hint = pages["consolidateAllHint"].lower()
     assert "global" not in hint
     assert "every scope" in hint
+
+
+def test_silence_is_on_by_default_and_follows_the_memory_switch():
+    schema = items()["enable_silence"]
+    assert schema["type"] == "bool"
+    assert schema["default"] is True
+    assert schema["condition"] == {"enable_memory": True}
+    assert "沉默未启用" in schema["hint"]
 
 
 def test_dependent_configs_use_condition_so_the_page_can_hide_them():

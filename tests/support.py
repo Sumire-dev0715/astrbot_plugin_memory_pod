@@ -51,6 +51,14 @@ def _ensure_astrbot_stubs():
         class PermissionType:
             ADMIN = "admin"
 
+        @staticmethod
+        def _hook(attr):
+            def decorator(func):
+                setattr(func, attr, True)
+                return func
+
+            return decorator
+
         def llm_tool(self, *args, **kwargs):
             name = kwargs.get("name")
 
@@ -61,10 +69,16 @@ def _ensure_astrbot_stubs():
             return decorator
 
         def on_llm_request(self, *args, **kwargs):
-            return lambda func: func
+            return self._hook("__astrbot_on_llm_request__")
 
         def on_llm_response(self, *args, **kwargs):
-            return lambda func: func
+            return self._hook("__astrbot_on_llm_response__")
+
+        def on_agent_begin(self, *args, **kwargs):
+            return self._hook("__astrbot_on_agent_begin__")
+
+        def on_agent_done(self, *args, **kwargs):
+            return self._hook("__astrbot_on_agent_done__")
 
         def permission_type(self, *args, **kwargs):
             return lambda func: func
@@ -152,6 +166,7 @@ pkg_prompts = importlib.import_module(f"{PACKAGE}.core.prompts")
 pkg_recall = importlib.import_module(f"{PACKAGE}.core.recall")
 pkg_registry = importlib.import_module(f"{PACKAGE}.core.registry")
 pkg_reminder = importlib.import_module(f"{PACKAGE}.core.reminder")
+pkg_silence = importlib.import_module(f"{PACKAGE}.core.silence")
 pkg_tidy = importlib.import_module(f"{PACKAGE}.core.tidy")
 pkg_whisper_state = importlib.import_module(f"{PACKAGE}.core.whisper_state")
 pkg_writer = importlib.import_module(f"{PACKAGE}.core.writer")
@@ -189,6 +204,7 @@ class FakeEvent:
         self._admin = admin
         self._name = name
         self.role = role
+        self._extra = {}
         self.message_obj = types.SimpleNamespace(
             group_id=group_id,
             group=types.SimpleNamespace(group_name=group_name),
@@ -217,6 +233,14 @@ class FakeEvent:
 
     def is_admin(self):
         return self._admin
+
+    def set_extra(self, key, value):
+        self._extra[key] = value
+
+    def get_extra(self, key=None, default=None):
+        if key is None:
+            return self._extra
+        return self._extra.get(key, default)
 
     def plain_result(self, text):
         return text

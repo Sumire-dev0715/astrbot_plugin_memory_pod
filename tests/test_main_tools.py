@@ -20,7 +20,7 @@ from support import (
 )
 
 
-def test_six_memory_tools_registered():
+def test_memory_tools_and_silence_registered():
     names = {
         getattr(value, "__astrbot_llm_tool__", None)
         for value in vars(main.MemoryPodPlugin).values()
@@ -32,6 +32,7 @@ def test_six_memory_tools_registered():
         "memory_edit",
         "memory_delete",
         "memory_now",
+        "silence",
     }
 
 

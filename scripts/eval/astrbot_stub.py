@@ -55,6 +55,8 @@ class Filter:
 
     on_llm_request = _noop
     on_llm_response = _noop
+    on_agent_begin = _noop
+    on_agent_done = _noop
     permission_type = _noop
     command = _noop
 
@@ -83,6 +85,7 @@ class LLMResponse:
         tools_call_ids=None,
         raw_completion=None,
         usage=None,
+        reasoning_content: str = "",
         **kwargs,
     ) -> None:
         self.role = role
@@ -93,6 +96,7 @@ class LLMResponse:
         self.tools_call_ids = tools_call_ids or []
         self.raw_completion = raw_completion
         self.usage = usage
+        self.reasoning_content = reasoning_content
 
 
 class ProviderRequest:
