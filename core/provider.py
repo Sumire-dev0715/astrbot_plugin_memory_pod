@@ -44,6 +44,12 @@ TIDY_TIMEOUT_RETRY_MAX = 900
 # 拆开写是为了让本插件代码里不出现被删除功能的字样。
 _AGENT_CONTEXT_SECTION = "com" "pression"
 _PROVIDER_WINDOW_KEY = "max_context_" "tokens"
+# AstrBot 的上下文配置路径：4.29 在 agent_runner.config.compression，
+# 4.30.3 改到 agent.config.compression；读取时先旧后新。
+_CONTEXT_CONFIG_PATHS = (
+    ("agent_runner", "config", _AGENT_CONTEXT_SECTION),
+    ("agent", "config", _AGENT_CONTEXT_SECTION),
+)
 
 
 def resolve_tidy_timeout(prompt: str, setting: dict | None) -> float | None:
@@ -296,13 +302,14 @@ def dict_at(conf: object, *keys: str) -> dict:
 
 
 def astrbot_context_config(plugin: "MemoryPodPlugin", umo: str | None = None) -> dict:
-    """AstrBot 的 `agent_runner.config.<上下文段>`（4.29.4 的配置路径）。"""
-    return dict_at(
-        plugin._astrbot_config(umo),
-        "agent_runner",
-        "config",
-        _AGENT_CONTEXT_SECTION,
-    )
+    """AstrBot 的上下文段：先读 4.29 的 agent_runner.config.compression，
+    没有时退回 4.30.3 的 agent.config.compression。"""
+    config = plugin._astrbot_config(umo)
+    for keys in _CONTEXT_CONFIG_PATHS:
+        section = dict_at(config, *keys)
+        if section:
+            return section
+    return {}
 
 
 def astrbot_turn_limit(plugin: "MemoryPodPlugin", umo: str | None = None) -> int:
