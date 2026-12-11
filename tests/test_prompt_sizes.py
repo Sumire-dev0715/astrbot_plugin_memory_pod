@@ -58,6 +58,15 @@ def test_silence_tool_schema_has_no_parameters():
     assert schema["parameters"] == {"type": "object", "properties": {}}
 
 
+def test_session_model_compression_adds_no_chat_prompt_text():
+    """压缩是 on_agent_begin 的临时动作，内部指令不进入每轮提示词。"""
+    from support import pkg_compression, pkg_prompts
+
+    guidance = pkg_prompts.memory_guidance()
+    assert pkg_compression.SUMMARY_INSTRUCTION not in guidance
+    assert "compression_by_session_model" not in guidance
+
+
 def test_search_filters_are_optional_and_described_in_tool_schema():
     from inspect import signature
 

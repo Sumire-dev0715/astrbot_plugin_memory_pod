@@ -95,7 +95,16 @@ def _ensure_astrbot_stubs():
         provider_mod = types.ModuleType("astrbot.api.provider")
         sys.modules["astrbot.api.provider"] = provider_mod
     if not hasattr(provider_mod, "LLMResponse"):
-        provider_mod.LLMResponse = type("LLMResponse", (), {})
+        class LLMResponse:
+            def __init__(
+                self, role="assistant", completion_text="", **kwargs
+            ):
+                self.role = role
+                self.completion_text = completion_text
+                for key, value in kwargs.items():
+                    setattr(self, key, value)
+
+        provider_mod.LLMResponse = LLMResponse
     if not hasattr(provider_mod, "ProviderRequest"):
         provider_mod.ProviderRequest = type("ProviderRequest", (), {})
 
@@ -154,6 +163,7 @@ def load_main():
 
 
 main = load_main()
+pkg_compression = importlib.import_module(f"{PACKAGE}.core.compression")
 pkg_context_stats = importlib.import_module(f"{PACKAGE}.core.context_stats")
 pkg_expiry = importlib.import_module(f"{PACKAGE}.core.expiry")
 pkg_history = importlib.import_module(f"{PACKAGE}.core.history")
