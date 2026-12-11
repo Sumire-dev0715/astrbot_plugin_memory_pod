@@ -10,7 +10,11 @@
       "hint": "Every item below only takes effect while long-term memory is on.",
       "enable_memory": {
         "description": "Enable long-term memory",
-        "hint": "When on, the plugin appends the index of all three layers (notice board, notebook, whispers) plus your self profile (self.md) to the prompt, recalls related memories for each message, and gives the chat model the memory_read / memory_search / memory_write / memory_edit / memory_delete / memory_now tools. When off, all of that stops; existing memory files stay on disk and come back when you turn it on again."
+        "hint": "When on, the plugin appends the index of all three layers (notice board, notebook, whispers) plus your self profile (self.md) to the prompt, recalls related memories for each message, and gives the chat model the memory_read / memory_search / memory_write / memory_edit / memory_delete / memory_now / silence tools. When off, all of that stops; existing memory files stay on disk and come back when you turn it on again."
+      },
+      "enable_silence": {
+        "description": "Enable the silence tool",
+        "hint": "When on, the chat model can call silence to end the current turn without producing a reply text. Tool calls and memory writes already made during the turn stay in the conversation history and are visible to the model next turn. When off, calling silence only returns \"silence is not enabled\" and the turn continues as usual."
       },
       "recall_max_files": {
         "description": "Max memories recalled per turn",
