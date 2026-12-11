@@ -129,6 +129,7 @@ def test_session_model_compression_is_off_by_default_and_has_no_model_setting():
     assert schema["default"] is False
     assert schema["condition"] == {"enable_memory": True}
     assert "默认关闭" in schema["hint"]
+    assert "跟随「启用长期记忆」总开关" in schema["hint"]
     assert "当前会话模型" in schema["hint"]
     assert "摘要失败或为空时不替换" in schema["hint"]
     assert "压缩模型配置" in schema["hint"]

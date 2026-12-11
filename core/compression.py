@@ -13,9 +13,11 @@ AstrBot 的 ContextManager 在 ``on_agent_begin`` 之后、主模型之前截断
 压缩器失败或摘要为空时原样返回消息，这里不替换、不抛异常，交给
 AstrBot 的 ContextManager 自行截断或压缩。
 
-这个功能默认关闭，也不新增任何“专门压缩模型”的配置；开关打开后用的
-就是当前会话正在用的模型。所有 AstrBot 内部模块的导入都包在 try 里，
-导入失败时钩子 no-op，插件照常加载。
+这个功能默认关闭，跟随「启用长期记忆」总开关，也不新增任何“专门压缩
+模型”的配置；开关打开后用的就是当前会话正在用的模型。摘要调用按
+AstrBot 压缩器传来的 ``request_max_retries`` 做单次尝试，失败就兜底。
+所有 AstrBot 内部模块的导入都包在 try 里，导入失败时钩子 no-op，插件
+照常加载。
 """
 
 from __future__ import annotations
@@ -63,8 +65,8 @@ SUMMARY_INSTRUCTION = (
 
 
 def enabled(plugin: "MemoryPodPlugin") -> bool:
-    """当前会话模型压缩是否打开。"""
-    return plugin._bool(CONFIG_KEY, False)
+    """当前会话模型压缩是否打开：跟长期记忆总开关一起。"""
+    return plugin._bool("enable_memory", True) and plugin._bool(CONFIG_KEY, False)
 
 
 def load_compressor_class():
@@ -176,19 +178,23 @@ class SessionModelProvider:
         """真实提供商当前使用的模型名。"""
         return provider.provider_model_name(self._real)
 
-    async def text_chat(self, contexts=None, request_max_retries=1, **kwargs):
+    async def text_chat(self, contexts=None, request_max_retries=None, **kwargs):
         """忽略 ``contexts``，用完整现场写摘要。
 
-        AstrBot 4.29.4 的压缩器只读 ``completion_text``，4.30.3 还会看
-        ``role``；成功返回 assistant，失败返回 err，让压缩器按原样返回
-        消息并交给 ContextManager 兜底。
+        AstrBot 4.30.3 的压缩器只读 ``role`` 与 ``completion_text``，调用时
+        会传 ``request_max_retries=1``：这里原样转发，摘要失败就直接交给
+        ContextManager 兜底，不再按提供商默认次数重试。成功返回 assistant，
+        异常、空摘要或提供商自己返回 err 都返回 err。
         """
+        retry_kwargs = {}
+        if request_max_retries is not None:
+            retry_kwargs["request_max_retries"] = request_max_retries
         try:
             response = await self._real.text_chat(
                 prompt=SUMMARY_INSTRUCTION,
                 contexts=list(self._messages),
+                **retry_kwargs,
             )
-            text = provider.completion_text(response).strip()
         except Exception as exc:  # noqa: BLE001 - 真实 provider 实现不可控
             if logger is not None:
                 logger.warning(
@@ -196,6 +202,11 @@ class SessionModelProvider:
                     + f"会话模型压缩调用失败：{type(exc).__name__}"
                 )
             return _response("err", "")
+        if str(getattr(response, "role", "") or "") == "err":
+            if logger is not None:
+                logger.warning(LOG_PREFIX + "会话模型压缩提供商返回错误")
+            return _response("err", "")
+        text = provider.completion_text(response).strip()
         if not text:
             if logger is not None:
                 logger.warning(LOG_PREFIX + "会话模型压缩返回空摘要")

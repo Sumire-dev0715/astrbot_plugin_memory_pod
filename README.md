@@ -20,7 +20,7 @@ AstrBot 的长期记忆插件。记忆存成本地的 Markdown 文件，不需�
 
 在 AstrBot WebUI 里用本仓库地址安装，或者把仓库克隆到 `data/plugins/astrbot_plugin_memory_pod`。插件只用 Python 标准库和 AstrBot 的插件接口，没有第三方依赖。开发和测试用的是 AstrBot 4.29.4，记忆管理页需要 4.24.1 及以上。
 
-装好就能用，不需要改 AstrBot 的任何设置。默认按 AstrBot 的「上下文管理策略」截断或压缩；也可以打开「用当前会话模型压缩上下文」，让当前模型在 AstrBot 压缩之前先写一份摘要，失败时仍由 AstrBot 兜底。
+装好就能用，不需要改 AstrBot 的任何设置。默认按 AstrBot 的「上下文管理策略」截断或压缩；也可以打开「用当前会话模型压缩上下文」，让当前模型在 AstrBot 压缩之前先写一份摘要，失败时仍由 AstrBot 兜底（长期记忆总开关关闭时这个功能也不生效）。
 
 ## 三层记忆
 
@@ -119,7 +119,7 @@ AstrBot 的长期记忆插件。记忆存成本地的 Markdown 文件，不需�
 
 ### 用当前会话模型压缩上下文（默认关闭）
 
-配置 `compression_by_session_model` 默认关闭。打开后，插件在 `on_agent_begin`（AstrBot 的 ContextManager 之前）检查 `run_context.messages`：估算超过窗口的 70%，或达到 AstrBot 轮数上限减 2 时，用当前会话模型带着完整现场（人格提示词、旧历史、本轮用户消息、插件附加块）写一份摘要；再交给 AstrBot 的 `LLMSummaryCompressor` 做轮次切分、摘要格式和最近原文保留，成功才替换历史。摘要失败或为空就不替换，交给 AstrBot 自己截断或压缩。这个功能不新增专门的压缩模型配置，用的就是当前会话正在用的模型。
+配置 `compression_by_session_model` 默认关闭，跟随「启用长期记忆」总开关。打开后，插件在 `on_agent_begin`（AstrBot 的 ContextManager 之前）检查 `run_context.messages`：估算超过窗口的 70%，或达到 AstrBot 轮数上限减 2 时，用当前会话模型带着完整现场（人格提示词、旧历史、本轮用户消息、插件附加块）写一份摘要；再交给 AstrBot 的 `LLMSummaryCompressor` 做轮次切分、摘要格式和最近原文保留，成功才替换历史。摘要失败或为空就不替换，交给 AstrBot 自己截断或压缩。这个功能不新增专门的压缩模型配置，用的就是当前会话正在用的模型。
 
 建议先把 AstrBot 的「压缩模型」留空（等于当前模型），或者把上下文策略设为按轮数截断，作为兜底，再打开这个开关观察长对话。如果摘要后仍超过 AstrBot 的 82% 阈值，AstrBot 可能再压一次，这是预期内的兜底，日志里会记一行。
 
@@ -147,7 +147,7 @@ AstrBot 的长期记忆插件。记忆存成本地的 Markdown 文件，不需�
 
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
-| `enable_memory` | 开 | 总开关；关掉后不注入记忆，工具也不能用，已有的文件保留 |
+| `enable_memory` | 开 | 总开关；关掉后不注入记忆，工具和可选的会话模型压缩也停止，已有的文件保留 |
 | `enable_silence` | 开 | 沉默工具；关掉后模型调用只会得到「沉默未启用」，本轮照常继续 |
 | `compression_by_session_model` | 关 | 上下文接近上限时用当前会话模型写摘要并替换历史；失败或为空仍由 AstrBot 兜底 |
 | `recall_max_files` | 5 | 每轮最多召回几个文件；0 关闭召回 |

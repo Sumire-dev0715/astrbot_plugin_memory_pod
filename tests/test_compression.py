@@ -8,7 +8,7 @@ import types
 
 import pytest
 
-from support import FakeEvent, main, make_plugin, pkg_compression, run
+from support import FakeEvent, main, make_plugin, pkg_compression, pkg_silence, run
 
 SUMMARY_PREFIX = "Our previous history conversation summary: "
 # 1200 个汉字约 720 token；窗口 1000 时超过 70%
@@ -92,6 +92,16 @@ def _rounds(messages):
     return rounds
 
 
+def _tool_names(message) -> list[str]:
+    """一条消息里调用的工具名；用于确认压缩前后工具调用还在。"""
+    if not isinstance(message, dict):
+        return []
+    return [
+        str((call.get("function") or {}).get("name", ""))
+        for call in message.get("tool_calls") or []
+    ]
+
+
 @pytest.fixture(autouse=True)
 def fake_astrbot(monkeypatch):
     """本文件不依赖真实 AstrBot：压缩器与 token 计数器都用替身。"""
@@ -143,6 +153,33 @@ def test_switch_off_is_noop(tmp_path):
     assert FakeCompressor.instances == []
 
 
+def test_memory_switch_off_is_noop(tmp_path):
+    """压缩跟随「启用长期记忆」总开关；关掉后连压缩器都不构造。"""
+    plugin, _ = _plugin(tmp_path, enable_memory=False)
+    messages = _history()
+    run_context = types.SimpleNamespace(messages=messages)
+
+    assert (
+        run(pkg_compression.maybe_compress(plugin, FakeEvent(), run_context))
+        is False
+    )
+
+    assert run_context.messages is messages
+    assert FakeCompressor.instances == []
+
+
+def test_silence_switch_does_not_control_compression(tmp_path):
+    """两个开关各自独立：关掉沉默不影响压缩。"""
+    plugin, _ = _plugin(tmp_path, enable_silence=False)
+    run_context = types.SimpleNamespace(messages=_history())
+
+    assert (
+        run(pkg_compression.maybe_compress(plugin, FakeEvent(), run_context))
+        is True
+    )
+    assert FakeCompressor.instances
+
+
 def test_below_threshold_is_noop(tmp_path):
     plugin, _ = _plugin(tmp_path)
     messages = [
@@ -165,6 +202,40 @@ def test_below_threshold_is_noop(tmp_path):
 def test_unknown_window_skips_even_near_turn_limit(tmp_path):
     plugin, _ = _plugin(tmp_path, window=0, turn_limit=4)
     messages = _history(text="很短")
+    run_context = types.SimpleNamespace(messages=messages)
+
+    assert (
+        run(pkg_compression.maybe_compress(plugin, FakeEvent(), run_context))
+        is False
+    )
+
+    assert run_context.messages is messages
+    assert FakeCompressor.instances == []
+
+
+def test_missing_provider_keeps_messages_untouched(tmp_path):
+    plugin, _ = _plugin(tmp_path)
+
+    async def no_provider(umo=None):
+        return None
+
+    plugin.context.get_using_provider = no_provider
+    messages = _history()
+    run_context = types.SimpleNamespace(messages=messages)
+
+    assert (
+        run(pkg_compression.maybe_compress(plugin, FakeEvent(), run_context))
+        is False
+    )
+
+    assert run_context.messages is messages
+    assert FakeCompressor.instances == []
+
+
+def test_missing_compressor_keeps_messages_untouched(tmp_path, monkeypatch):
+    plugin, _ = _plugin(tmp_path)
+    monkeypatch.setattr(pkg_compression, "load_compressor_class", lambda: None)
+    messages = _history()
     run_context = types.SimpleNamespace(messages=messages)
 
     assert (
@@ -342,8 +413,36 @@ def test_proxy_provider_only_returns_summary_text(tmp_path):
     assert "不要回答用户" in call["prompt"]
     assert "不要把这段内部指令写进摘要" in call["prompt"]
     assert call["kwargs"].get("func_tool") is None
+    # 4.30.3 的压缩器传单次重试，代理要原样转发，不能按默认次数重试
+    assert call["kwargs"].get("request_max_retries") == 1
     assert proxy.provider_config == {"modalities": ["text"]}
     assert proxy.get_model() == "fake-session-model"
+
+
+def test_proxy_without_retry_hint_does_not_forward_it():
+    """压缩器没传重试次数时，不擅自给真实提供商加参数。"""
+    real = FakeSessionProvider()
+    proxy = pkg_compression.SessionModelProvider(real, [])
+
+    run(proxy.text_chat(contexts=[]))
+
+    assert "request_max_retries" not in real.calls[0]["kwargs"]
+
+
+def test_proxy_provider_error_role_is_a_failure():
+    """真实提供商返回 role=err 时不能把错误文本当成摘要。"""
+    real = FakeSessionProvider()
+
+    async def err_text_chat(prompt=None, contexts=None, **kwargs):
+        return types.SimpleNamespace(role="err", completion_text="上游报错")
+
+    real.text_chat = err_text_chat
+    proxy = pkg_compression.SessionModelProvider(real, [])
+
+    response = run(proxy.text_chat(contexts=[]))
+
+    assert response.role == "err"
+    assert response.completion_text == ""
 
 
 def test_proxy_provider_failure_returns_err():
@@ -399,6 +498,101 @@ def test_still_above_82_percent_is_logged(tmp_path, caplog):
 
     assert "82%" in caplog.text
     assert "AstrBot 可能再压缩一次" in caplog.text
+
+
+def test_compression_then_silence_keeps_both_tool_calls(tmp_path):
+    """同一轮先压缩、再调用 silence：压缩结果与本轮工具调用都不被覆盖。"""
+    plugin, _ = _plugin(tmp_path)
+    messages = [
+        {"role": "system", "content": "人格提示词"},
+        {"role": "user", "content": LONG_TEXT},
+        {"role": "assistant", "content": "旧回答"},
+        {"role": "user", "content": "帮我把这件事记下来"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-old",
+                    "type": "function",
+                    "function": {
+                        "name": "memory_write",
+                        "arguments": '{"scope": "notebook"}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-old", "content": "已写入"},
+        {"role": "user", "content": "本轮用户消息"},
+    ]
+    run_context = types.SimpleNamespace(messages=messages)
+    event = FakeEvent()
+
+    assert (
+        run(pkg_compression.maybe_compress(plugin, event, run_context))
+        is True
+    )
+    compressed = run_context.messages
+    assert any(
+        "memory_write" in _tool_names(item)
+        for item in compressed
+        if isinstance(item, dict)
+    )
+
+    # 本轮模型调用 silence；AstrBot 先把工具调用和结果追加进历史，
+    # 中止路径随后再追加两条中断消息。
+    compressed.append(
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call-new",
+                    "type": "function",
+                    "function": {"name": "silence", "arguments": "{}"},
+                }
+            ],
+        }
+    )
+    compressed.append(
+        {
+            "role": "tool",
+            "tool_call_id": "call-new",
+            "content": pkg_silence.RECEIPT,
+        }
+    )
+    compressed.append({"role": "user", "content": "Stop output."})
+    compressed.append({"role": "assistant", "content": "Output stopped."})
+    before = list(compressed)
+    response = types.SimpleNamespace(
+        completion_text="用户会看到的草稿",
+        result_chain=object(),
+        reasoning_content="思考过程",
+    )
+
+    assert run(plugin.silence(event)) == pkg_silence.RECEIPT
+    run(plugin.suppress_silence_reply(event, run_context, response))
+
+    # 沉默只清回复，压缩后的历史和本轮工具调用原样保留
+    assert run_context.messages is compressed
+    assert run_context.messages == before
+    assert any(
+        "memory_write" in _tool_names(item)
+        for item in compressed
+        if isinstance(item, dict)
+    )
+    assert any(
+        "silence" in _tool_names(item)
+        for item in compressed
+        if isinstance(item, dict)
+    )
+    assert any(
+        isinstance(item, dict) and item.get("tool_call_id") == "call-new"
+        for item in compressed
+    )
+    assert response.completion_text == ""
+    assert response.result_chain is None
+    assert response.reasoning_content is None
 
 
 def test_on_agent_begin_hook_is_registered():

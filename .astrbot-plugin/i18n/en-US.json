@@ -18,7 +18,7 @@
       },
       "compression_by_session_model": {
         "description": "Compact context with the current session model",
-        "hint": "Off by default. When on, once the estimated context passes 70% of the window or approaches AstrBot's turn limit, the plugin asks the current session model to summarize the full live context, then hands the summary to AstrBot's compressor for round splitting and keeping the most recent turns. If the summary fails or is empty the messages are left alone and AstrBot's own truncation or compaction still applies. There is no separate compression-model setting: the current chat model is used."
+        "hint": "Off by default and follows the long-term memory master switch. When on, once the estimated context passes 70% of the window or approaches AstrBot's turn limit, the plugin asks the current session model to summarize the full live context, then hands the summary to AstrBot's compressor for round splitting and keeping the most recent turns. If the summary fails or is empty the messages are left alone and AstrBot's own truncation or compaction still applies. There is no separate compression-model setting: the current chat model is used."
       },
       "recall_max_files": {
         "description": "Max memories recalled per turn",
@@ -536,7 +536,7 @@
       "contextListSub": "See what the latest request was made of, per conversation",
       "contextSub": "Latest request",
       "contextPickHint": "Choose a conversation on the left to see how its latest request was composed.",
-      "contextReadonlyNotice": "This panel is read-only. Truncating and compacting the context is handled by AstrBot's own context settings; this plugin does not change the conversation history.",
+      "contextReadonlyNotice": "This panel is read-only. By default AstrBot's own context settings truncate or compact the context; with session-model compaction on, this plugin summarizes with the current model first.",
       "userIdentifierNotice": "AstrBot's user identification is on: this plugin also labels the sender, so the model will see the label twice. You can turn off AstrBot's user identification and let this plugin handle it.",
       "partsTitle": "Last request composition (estimated)",
       "lastRequestAt": "requested {time}",
@@ -566,7 +566,7 @@
       "windowSource_provider": "From AstrBot's provider settings",
       "windowSource_builtin": "From AstrBot's built-in model table ({model})",
       "windowSource_fallback": "From AstrBot's fallback context window",
-      "windowUsed": "The estimate uses {pct} of the window; above 70% the plugin reminds the bot to write memories, and AstrBot compacts at 82%",
+      "windowUsed": "The estimate uses {pct} of the window; above 70% the plugin reminds the bot to write memories and, with session-model compaction on, compacts here first; AstrBot compacts at 82%",
       "lastActual": "Provider-reported input",
       "lastActualSub": "Input tokens the provider reported in the latest reply",
       "notReported": "Not reported",

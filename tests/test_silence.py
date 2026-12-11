@@ -44,6 +44,16 @@ def test_disabled_silence_refuses_without_setting_any_flag(tmp_path):
     assert event.get_extra(pkg_silence.SUPPRESSED_FLAG) is None
 
 
+def test_memory_switch_off_also_disables_silence(tmp_path):
+    """沉默跟随「启用长期记忆」总开关，与压缩开关互不影响。"""
+    plugin = make_plugin(tmp_path, enable_memory=False)
+    event = FakeEvent()
+
+    assert run(plugin.silence(event)) == pkg_silence.DISABLED_RECEIPT
+    assert event.get_extra(pkg_silence.SILENCE_FLAG) is None
+    assert event.get_extra(pkg_silence.STOP_FLAG) is None
+
+
 def test_on_agent_done_clears_reply_but_keeps_tool_history(tmp_path):
     plugin = make_plugin(tmp_path)
     event = FakeEvent()
