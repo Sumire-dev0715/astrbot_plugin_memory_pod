@@ -18,6 +18,7 @@
     injection_flow.py —— 请求前注入编排：开头块、召回、近况与提醒
     session_view.py  —— 会话运行时：开头块快照、刷新条件与 LRU 表
     runtime.py       —— 运行态支撑：会话统计落盘、快照作废、后台清理与遗忘
+    silence.py       —— 沉默工具：结束本回合、清空最终回复且不改历史
     provider.py      —— 模型提供商调用、AstrBot 配置与上下文窗口
     status.py        —— /mb_status 状态文本与只读上下文估算
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘

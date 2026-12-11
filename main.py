@@ -60,6 +60,7 @@ from .core import (
     registry,
     runtime,
     self_profile,
+    silence as silence_state,
     status,
     tidy,
     tools_read,
@@ -742,6 +743,27 @@ class MemoryPodPlugin(Star):
     async def record_usage(self, event: AstrMessageEvent, resp: LLMResponse):
         """provider 返回真实用量时记下来，供 /mb_status 与上下文面板展示。"""
         await provider.record_usage(self, event, resp)
+
+    @filter.on_agent_done()
+    async def suppress_silence_reply(
+        self, event: AstrMessageEvent, run_context, llm_response: LLMResponse
+    ):
+        """本轮调用过 silence 时清空最终回复，不改 run_context.messages。
+
+        run_context 只是 AstrBot 钩子签名的一部分：工具调用与结果已经写进
+        历史，这里刻意一个字段都不动。
+        """
+        silence_state.suppress(event, llm_response)
+
+    # ============================================================ 沉默工具
+
+    @filter.llm_tool(name="silence")
+    async def silence(self, event: AstrMessageEvent) -> str:
+        """结束本回合，不产生任何回复正文。
+
+        想安静地结束、不打扰对方时调用；调用后本轮立即结束，不要再说话。
+        """
+        return silence_state.request(self, event)
 
     # ============================================================ 记忆工具
 
