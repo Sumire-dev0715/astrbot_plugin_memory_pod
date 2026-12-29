@@ -84,7 +84,7 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
 
   section("A5 编辑 + 保存前对比");
   click(find(".notice-card", "群公约"));
-  await until(() => /群公约/.test(text($("[data-detail-heading]"))), "打开群公约");
+  await until(() => /群公约/.test(text($("[data-detail-heading]"))) && find(".detail-actions button", "编辑"), "打开群公约");
   click(find(".detail-actions button", "编辑"));
   await until(() => $(".editor textarea"), "编辑器出现");
   const body = $$(".editor textarea")[0];
@@ -137,7 +137,7 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
 
   section("A7 删除告示（确认写清后果）");
   click(find(".notice-card", "新员工入职"));
-  await until(() => /新员工入职/.test(text($("[data-detail-heading]"))), "打开新告示");
+  await until(() => /新员工入职/.test(text($("[data-detail-heading]"))) && find(".detail-actions button", "删除"), "打开新告示");
   click(find(".detail-actions button", "删除"));
   await until(() => $(".overlay"), "删除确认框");
   const ot = text($(".overlay"));
@@ -172,7 +172,7 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
   click(find(".chips button", "全部"));
   await sleep(40);
   click(find(".notice-card", "欢迎新同学"));
-  await until(() => /欢迎新同学/.test(text($("[data-detail-heading]"))), "打开欢迎告示");
+  await until(() => /欢迎新同学/.test(text($("[data-detail-heading]"))) && find(".detail-actions button", "遗忘"), "打开欢迎告示");
   click(find(".detail-actions button", "遗忘"));
   await until(() => $(".overlay"), "遗忘确认");
   assert(/已遗忘/.test(text($(".overlay"))) && !/自动恢复/.test(text($(".overlay"))), "留言板的遗忘确认只说手动恢复: " + text($(".overlay")).slice(0, 160));

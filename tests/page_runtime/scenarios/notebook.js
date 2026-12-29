@@ -79,7 +79,7 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
   await until(() => p.lastCall("file/save"), "file/save");
   const cs = p.lastCall("file/save");
   assert(cs.body.file === "user-2002.md" && cs.body.type === "person" && cs.body.oldFile === "" && cs.body.mode === "fields", "新建 payload: " + JSON.stringify(cs.body));
-  await until(() => /user-2002\.md/.test(text($("[data-detail-heading]"))) , "保存后打开新文件");
+  await until(() => /user-2002\.md/.test(text($("[data-detail-heading]"))) && find(".detail-actions button", "编辑"), "保存后打开新文件");
   const disk = await p.peek("notebook", "Bot-A", "user-2002.md");
   assert(disk.content && /type: person/.test(disk.content), "磁盘上有新文件");
 
@@ -101,7 +101,7 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
 
   section("B5 遗忘 / 删除 / 彻底删除");
   click(find(".row", "keep-calm.md"));
-  await until(() => /keep-calm\.md/.test(text($("[data-detail-heading]"))), "打开约定类");
+  await until(() => /keep-calm\.md/.test(text($("[data-detail-heading]"))) && find(".detail-actions button", "遗忘"), "打开约定类");
   assert(/约定/.test(text($(".pane-detail .tag"))), "类型标签『约定』");
   click(find(".detail-actions button", "遗忘"));
   await until(() => $(".overlay"), "遗忘确认");
