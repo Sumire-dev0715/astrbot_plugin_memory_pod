@@ -134,7 +134,14 @@ def seed(base: Path, empty: bool = False):
     plugin.astrbot_summary = summary
 
     async def status(umo=None):
-        return {"window": 128000, "windowNote": "跟随 AstrBot 的内置模型表（synthetic-model-1）", "turnLimit": 20, "userIdentifier": True}
+        return {
+            "window": 128000,
+            "windowNote": "跟随 AstrBot 的内置模型表（synthetic-model-1）",
+            "turnLimit": 20,
+            "userIdentifier": True,
+            "compressionPercent": 60,
+            "warningPercent": 50,
+        }
 
     plugin.context_status = status
     plugin.reply = json.dumps(

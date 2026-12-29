@@ -13,18 +13,15 @@ def is_internal_message(message) -> bool:
     return isinstance(role, str) and role.startswith("_")
 
 
-def conversation_turns(messages) -> int:
-    """按 AstrBot 的口径数对话轮数：非 system 消息两两一轮。
+def starts_turn(message) -> bool:
+    """请求历史是字典，组装后的 Agent 消息是 AstrBot Message。"""
+    if isinstance(message, dict):
+        return message.get("role") == "user" and not message.get("_turn_continuation")
+    return getattr(message, "role", None) == "user" and not getattr(
+        message, "_turn_continuation", False
+    )
 
-    AstrBot 的上下文截断就是这么数的（core/agent/context/truncator.py 的
-    truncate_by_turns：``len(non_system_messages) // 2``）。插件不再管理
-    上下文，只用同一口径判断"是否快到 AstrBot 的轮数上限"（PLAN 3.8.5）。
-    """
-    count = 0
-    for message in messages or []:
-        if not isinstance(message, dict):
-            continue
-        if message.get("role") == "system" or is_internal_message(message):
-            continue
-        count += 1
-    return count // 2
+
+def conversation_turns(messages) -> int:
+    """4.30 只在真实 user 消息处起新轮，工具结果与续接消息留在原轮。"""
+    return sum(1 for message in messages or [] if starts_turn(message))

@@ -106,7 +106,8 @@
     const ctx = data.context || {};
     const windowSize = ctx.window || 0;
     const ratio = windowSize > 0 ? data.estimate / windowSize : 0;
-    const level = ratio >= 0.82 ? "danger" : ratio >= 0.7 ? "warn" : "ok";
+    const warning = (ctx.warningPercent || 70) / 100;
+    const level = ratio > 0.82 ? "danger" : ratio >= warning ? "warn" : "ok";
     return h(
       "div",
       { class: "stats" },
@@ -115,6 +116,9 @@
         windowSize > 0 ? ui.fmtNum(windowSize) : t("windowUnknown"),
         [
           windowNote(ctx) ? h("span", null, windowNote(ctx)) : null,
+          ctx.compressionPercent ? h("span", null, t("compressionThresholds", {
+            warning: ctx.warningPercent, threshold: ctx.compressionPercent,
+          })) : null,
           windowSize > 0 && data.estimate
             ? h("div", { class: "meter meter-" + level, "aria-hidden": "true" }, h("span", { style: { width: Math.min(100, ratio * 100) + "%" } }))
             : null,

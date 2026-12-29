@@ -1,27 +1,7 @@
-"""评测运行环境：AstrBot 4.29.4 的请求流程、事件替身与插件实例。
+"""离线评测默认聊天路径。模拟 4.30 的用户回合切分、宿主截断与摘要。
 
-按 AstrBot 4.29.4 的真实顺序驱动一轮请求（依据见各函数注释）：
-
-    on_llm_request（插件注入记忆规范、开头块、召回块、提醒）
-    → AgentRunner.reset：历史 + 本轮用户消息（正文后接 _no_save 附加内容）
-      + 开头 system 消息
-    → 每一步：ContextManager.process（先按轮数截断，再按 0.82 阈值压缩）
-      → 模型（带工具循环；达到步数上限后拔掉工具、注入步数耗尽提示）
-    → on_llm_response（记账）
-    → 回存历史（跳过开头 system 消息，丢掉 _no_save 内容块）
-
-对应 AstrBot 源码：
-- core/pipeline/process_stage/method/agent_sub_stages/internal.py:307
-  （on_llm_request 在 build_main_agent 之后、runner 处理上下文之前）
-- core/agent/runners/tool_loop_agent_runner.py:324-328（system 插到开头）、
-  807-832（每步先处理上下文）、1146-1180（步数耗尽）
-- core/provider/entities.py:291-420（本轮用户消息 + 附加内容）
-- core/agent/message.py:338-354（回存时按内容块丢弃 _no_save）
-- core/agent/context/truncator.py（按轮数截断）
-- core/agent/context/compressor.py:158-310（0.82 阈值与摘要消息）
-- core/agent/context/manager.py:46-82（先截断再压缩）
-
-替身只在评测进程的临时数据目录里使用，不参与插件运行时逻辑。
+此处使用合成摘要，评测不产生额外模型费用。插件主动压缩的两个钩子
+由 tests/test_compression.py 单独验证。替身只操作临时数据目录。
 """
 
 from __future__ import annotations
@@ -388,7 +368,7 @@ class EvalContext:
     def get_config(self, umo: str | None = None) -> dict:
         return self.config
 
-    async def get_using_provider(self, umo: str | None = None):
+    async def get_using_provider_async(self, umo: str | None = None):
         return self.provider
 
     async def get_provider_by_id(self, provider_id: str | None = None, **kwargs):
@@ -448,11 +428,11 @@ class EvalEnv:
         self.recall = None
         self.astrbot_config = {
             "provider_settings": {"identifier": False, "enable": True},
-            "agent_runner": {
+            "agent": {
                 "config": {
                     # AstrBot 的上下文配置段；max_turns 对应
                     # resolve_context_compression_config 的 max_context_length。
-                    "com" "pression": {
+                    "compression": {
                         "max_turns": scenario.max_turns,
                         "overflow_strategy": scenario.compression_strategy,
                         "fallback_max_tokens": 0,
@@ -774,26 +754,24 @@ def _truncate_by_turns(
     if keep_most_recent_turns == -1:
         return messages, False
     system_messages, non_system = _split_system_rest(messages)
-    if len(non_system) // 2 <= keep_most_recent_turns:
+    rounds = _user_rounds(non_system)
+    if len(rounds) <= max(1, keep_most_recent_turns):
         return messages, False
-    num_to_keep = keep_most_recent_turns - drop_turns + 1
-    if num_to_keep <= 0:
-        truncated: list[dict] = []
-    else:
-        truncated = non_system[-num_to_keep * 2 :]
-    index = next(
-        (i for i, item in enumerate(truncated) if item.get("role") == "user"),
-        None,
-    )
-    if index is not None and index > 0:
-        truncated = truncated[index:]
-    if not (truncated and truncated[0].get("role") == "user"):
-        first_user = next(
-            (item for item in messages if item.get("role") == "user"), None
-        )
-        if first_user is not None:
-            truncated = [first_user, *truncated]
-    return _fix_messages(system_messages + truncated), True
+    keep = max(1, keep_most_recent_turns - drop_turns + 1)
+    kept = [m for group in rounds[-keep:] for m in group]
+    return _fix_messages(system_messages + kept), True
+
+
+def _starts_turn(message: dict) -> bool:
+    return message.get("role") == "user" and not message.get("_turn_continuation")
+
+
+def _user_rounds(messages: list[dict]) -> list[list[dict]]:
+    """轮数上限只计用户开始的轮次，忽略开头片段。"""
+    rounds = _split_into_rounds(messages)
+    if rounds and not _starts_turn(rounds[0][0]):
+        return rounds[1:]
+    return rounds
 
 
 def _split_into_rounds(messages: list[dict]) -> list[list[dict]]:
@@ -801,7 +779,7 @@ def _split_into_rounds(messages: list[dict]) -> list[list[dict]]:
     rounds: list[list[dict]] = []
     current: list[dict] = []
     for message in messages:
-        if message.get("role") == "user" and current:
+        if _starts_turn(message) and current:
             rounds.append(current)
             current = []
         current.append(message)
@@ -862,23 +840,12 @@ def _drop_oldest_turns(
     if drop_turns <= 0:
         return messages, False
     system_messages, non_system = _split_system_rest(messages)
-    if len(non_system) // 2 <= drop_turns:
-        truncated: list[dict] = []
-    else:
-        truncated = non_system[drop_turns * 2 :]
-    index = next(
-        (i for i, item in enumerate(truncated) if item.get("role") == "user"),
-        None,
-    )
-    if index is not None:
-        truncated = truncated[index:]
-    if not (truncated and truncated[0].get("role") == "user"):
-        first_user = next(
-            (item for item in messages if item.get("role") == "user"), None
-        )
-        if first_user is not None:
-            truncated = [first_user, *truncated]
-    return _fix_messages(system_messages + truncated), True
+    rounds = _user_rounds(non_system)
+    if len(rounds) <= 1:
+        return messages, False
+    keep = max(1, len(rounds) - drop_turns)
+    kept = [m for group in rounds[-keep:] for m in group]
+    return _fix_messages(system_messages + kept), True
 
 
 def _process_context(

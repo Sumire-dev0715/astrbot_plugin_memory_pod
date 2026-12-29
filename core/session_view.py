@@ -53,6 +53,8 @@ class RuntimeSession:
     # 快照锚定的对话 id；变了说明换了对话或被重置
     cid: str = ""
     index_block: str | None = None
+    # 单独保留本次快照获准展示的角色背景，压缩时无需解析整个开头块。
+    self_text: str = ""
     index_loaded: bool = False
     # 生成快照时的本地日期；跨天后第一轮重建（按 AstrBot 配置的时区算）
     index_day: date | None = None
@@ -89,6 +91,7 @@ class RuntimeSession:
     def clear_index(self) -> None:
         """作废开头块快照以及随快照生成的人物档案与索引引用集合。"""
         self.index_block = None
+        self.self_text = ""
         self.index_loaded = False
         self.index_day = None
         self.index_journal_day = None

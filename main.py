@@ -1,9 +1,8 @@
 """鲸群记忆 —— 为 AstrBot 重新设计的长期记忆系统。
 
 核心理念：真相在磁盘，上下文只带索引，细节按需取回；上下文的截断与压缩
-默认完全交给 AstrBot 的「上下文管理策略」。可选的「用当前会话模型压缩
-上下文」打开后，插件会在 AstrBot 压缩之前先用当前模型写摘要，失败时仍由
-AstrBot 兜底。
+默认完全交给 AstrBot 的「上下文管理策略」。打开「由本插件进行压缩上下文」
+后，插件先用当前模型写摘要，超限时仍由 AstrBot 兜底。
 
 分层约定：
     main.py     —— 平台适配层（本文件）：生命周期、钩子/工具/指令注册与
@@ -12,25 +11,11 @@ AstrBot 兜底。
     core/       —— 插件逻辑：三层记忆库、索引、召回、注入编排、运行态、
                    提供商调用、上下文统计、会话登记、记忆整理
 
-注入位置（PLAN 3.8.1，依据 AstrBot 4.29.4 源码）：
-- 记忆规范（静态指令）接在 req.system_prompt 后面。AstrBot 把它作为开头
-  唯一的 system 消息（tool_loop_agent_runner 第 324-328 行），按轮数截断
-  时开头 system 消息整体保留（truncator _split_system_rest），回存历史时
-  第一条 system 消息被跳过（agent_sub_stages/internal.py 第 517-520 行）。
-- 开头块（索引、私聊档案）与每轮召回块都放进 req.extra_user_content_parts，
-  带 _no_save 标记：它们随本轮用户消息一起进入请求（entities.assemble_context），
-  属于最新的一轮，截断与压缩都保留；AstrBot 的摘要压缩只把最旧轮次发给
-  摘要模型（round_utils.split_into_rounds），所以索引与档案不会被压缩进
-  摘要；回存历史时按内容块丢弃（message.model_dump +
-  dump_messages_with_checkpoints），不会在平台历史里逐轮累积。
-  开头块不放系统提示词，是因为摘要压缩会把开头 system 消息当成最旧一轮
-  一起喂给摘要模型，摘要又会被 AstrBot 持久化；把索引与档案留在最新一轮
-  才能同时满足"不被截断/摘要"和"不进历史"。
-
-兼容性立场：只依赖 @filter.on_llm_request() / @filter.on_llm_response() /
-@filter.llm_tool() 等公开插件接口、不 monkey-patch。跟随 AstrBot 取上下文
-窗口时要读 AstrBot 内部配置和模型表，相关 import 全部包在 try 里：
-取不到就跳过那一级，插件照常加载。
+AstrBot 4.30 原生 Agent 的注入位置：
+- 记忆规范接入系统提示词。开头块、召回和提醒作为本轮用户消息的
+  _no_save 内容块，恢复对话时由 AstrBot 排除。
+- 可选的压缩在 on_agent_begin 处理。摘要副本剔除临时内容，仅另附
+  本轮可见的 self.md，正常聊天继续使用原来的近期消息和附加块。
 """
 
 from __future__ import annotations
@@ -61,6 +46,7 @@ from .core import (
     prompts,
     provider,
     registry,
+    reminder,
     runtime,
     self_profile,
     silence as silence_state,
@@ -577,7 +563,7 @@ class MemoryPodPlugin(Star):
     ):
         """请求前的介入点：记忆规范接进系统提示词，开头块与召回块作为本轮
         用户消息的附加内容。默认由 AstrBot 自己决定如何截断、压缩上下文；
-        打开「用当前会话模型压缩上下文」后由 on_agent_begin 钩子先写摘要。"""
+        打开「由本插件进行压缩上下文」后由 on_agent_begin 钩子先写摘要。"""
         try:
             await injection_flow.process_request(self, event, req)
         except Exception:  # noqa: BLE001 - 插件缺陷不能拖垮 LLM 请求链路
@@ -741,7 +727,11 @@ class MemoryPodPlugin(Star):
         return provider.astrbot_window(self, provider_inst, umo)
 
     async def context_status(self, umo: str | None = None) -> dict:
-        return await provider.context_status(self, umo)
+        status = await provider.context_status(self, umo)
+        percent = compression.threshold_percent(self)
+        status["compressionPercent"] = percent
+        status["warningPercent"] = reminder.warning_percent(percent)
+        return status
 
     @filter.on_llm_response()
     async def record_usage(self, event: AstrMessageEvent, resp: LLMResponse):

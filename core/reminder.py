@@ -1,17 +1,4 @@
-"""写记忆提醒（PLAN 3.8.5）。
-
-两种触发，互相独立：
-
-- 每 ``memory_reminder_turns`` 轮提醒一次；填 0 关闭。
-- 上下文快被 AstrBot 截断或压缩之前提醒一次：估算超过窗口的 70%
-  （AstrBot 在 82% 处理，见 3.8.1），或者 AstrBot 设了轮数上限、而且
-  已经达到上限减 2 轮。每次截断或压缩之前只提醒一次，是否已经提醒过
-  由调用方按会话记录。
-
-提醒和召回块放在同样的位置：本轮用户消息的 ``_no_save`` 附加内容
-（PLAN 3.8.1），不存进会话历史，也不影响前缀缓存。这里只做纯判断与
-文本拼接，不读写磁盘、不依赖 AstrBot 事件。
-"""
+"""周期提醒和压缩前提醒。前者按请求计数，后者按窗口占用和用户回合判断。"""
 
 from __future__ import annotations
 
@@ -23,6 +10,12 @@ REMINDER_BLOCK_OPEN = "<memory_pod_reminder>"
 REMINDER_BLOCK_CLOSE = "</memory_pod_reminder>"
 # 估算的上下文超过窗口的这个比例就提前提醒；AstrBot 在 0.82 处理
 CONTEXT_DANGER_RATIO = 0.70
+TURN_LIMIT_MARGIN = 2
+
+
+def warning_percent(compression_percent: int | None) -> int:
+    """插件开启时在触发线前 10 个百分点提醒，关闭时维持原有 70%。"""
+    return compression_percent - 10 if compression_percent else int(CONTEXT_DANGER_RATIO * 100)
 
 
 @dataclass(frozen=True)
@@ -46,14 +39,22 @@ def plan_reminder(
     window: int,
     turns: int,
     turn_limit: int,
+    compression_percent: int | None = None,
 ) -> ReminderPlan:
     """判断这次请求要不要提醒；只返回原因，不处理"已经提醒过"的抑制。"""
     periodic = every > 0 and turn_count > 0 and turn_count % every == 0
     reasons: list[str] = []
-    if window > 0 and estimate > window * CONTEXT_DANGER_RATIO:
-        reasons.append("上下文快满了，AstrBot 即将截断或压缩")
-    if turn_limit > 0 and turns >= max(0, turn_limit - 2):
-        reasons.append(f"已经达到 AstrBot 的轮数上限减 2（{max(0, turn_limit - 2)} 轮）")
+    margin = TURN_LIMIT_MARGIN
+    if compression_percent is None:
+        if window > 0 and estimate > window * CONTEXT_DANGER_RATIO:
+            reasons.append("上下文快满了，AstrBot 即将截断或压缩")
+    else:
+        margin += 1
+        if window > 0 and estimate * 100 >= window * warning_percent(compression_percent):
+            reasons.append("即将压缩上下文，请先整理值得长期记住的内容")
+    warn_at = max(1, turn_limit - margin)
+    if turn_limit > 0 and turns >= warn_at:
+        reasons.append(f"已经达到 AstrBot 的轮数上限减 {margin}（{warn_at} 轮）")
     return ReminderPlan(periodic=periodic, context_reasons=tuple(reasons))
 
 

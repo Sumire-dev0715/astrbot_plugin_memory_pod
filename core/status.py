@@ -156,6 +156,11 @@ async def status_lines(
         )
     )
     limit = context["turnLimit"]
+    percent = context.get("compressionPercent")
+    compression_line = (
+        f"插件压缩：占用 {context['warningPercent']}% 时提醒，{percent}% 时尝试压缩"
+        if percent else "插件压缩：关闭，沿用 AstrBot 的上下文管理策略"
+    )
     selected_tidy = plugin._tidy.selected_model()
     limit_line = (
         f"AstrBot 轮数上限：{limit}（由 AstrBot 自行截断）"
@@ -169,9 +174,10 @@ async def status_lines(
         f" / 本对话悄悄话 {len(whisper_files)} 个文件）",
         f"上下文窗口：{window if window > 0 else '未知'}（{window_note or 'AstrBot 未提供'}）",
         limit_line,
+        compression_line,
         *estimate_lines,
-        "AstrBot 摘要："
-        + (f"有（{len(summary)} 字）" if summary else "AstrBot 还没有压缩过这段对话"),
+        "上下文摘要："
+        + (f"有（{len(summary)} 字）" if summary else "当前历史中没有摘要"),
         "记忆整理：管理页手动发起，使用选定的整理模型"
         + (
             f"（{selected_tidy['providerId']}）"
@@ -195,9 +201,8 @@ async def status_lines(
 async def astrbot_summary(plugin: "MemoryPodPlugin", umo: str) -> str:
     """当前对话历史里 AstrBot 最近一次压缩摘要的正文；没有返回空串。
 
-    AstrBot 4.29.4 把摘要写成一条以 `Our previous history conversation
-    summary: ` 开头的 user 消息（core/agent/context/ 下的摘要模块约 296 行），
-    这里只读平台保存的历史，不改动它。
+    AstrBot 4.30 把摘要写成一条以 `Our previous history conversation
+    summary: ` 开头的 user 消息。这里只读平台保存的历史。
     """
     try:
         mgr = plugin.context.conversation_manager

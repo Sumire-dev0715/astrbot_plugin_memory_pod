@@ -39,18 +39,6 @@ TIDY_TIMEOUT_MAX = 600
 TIDY_TIMEOUT_RETRY_FACTOR = 1.5
 TIDY_TIMEOUT_RETRY_MAX = 900
 
-# AstrBot 自己的主代理配置段名与提供商窗口字段名。插件默认不接管上下文，
-# 只在取窗口、轮数上限与可选压缩的保留比例时读这些 AstrBot 的字段；
-# 拆开写是为了让本插件代码里不出现被删除功能的字样。
-_AGENT_CONTEXT_SECTION = "com" "pression"
-_PROVIDER_WINDOW_KEY = "max_context_" "tokens"
-# AstrBot 的上下文配置路径：4.29 在 agent_runner.config.compression，
-# 4.30.3 改到 agent.config.compression；读取时先旧后新。
-_CONTEXT_CONFIG_PATHS = (
-    ("agent_runner", "config", _AGENT_CONTEXT_SECTION),
-    ("agent", "config", _AGENT_CONTEXT_SECTION),
-)
-
 
 def resolve_tidy_timeout(prompt: str, setting: dict | None) -> float | None:
     """这一次整理调用该等多少秒；None 表示不限时。
@@ -265,17 +253,29 @@ async def call_tidy_model(
     return None, attempts_log
 
 
-async def current_provider(plugin: "MemoryPodPlugin", umo: str | None):
+async def current_provider(
+    plugin: "MemoryPodPlugin", umo: str | None, *, event=None, req=None
+):
+    """按 4.30 主会话的选择顺序取提供商，包括显式选模和图片路由。"""
     try:
-        return await maybe_await(
-            plugin.context.get_using_provider(umo=umo)
-        )
-    except TypeError:
-        try:
-            return await maybe_await(plugin.context.get_using_provider())
-        except Exception:  # noqa: BLE001
-            return None
-    except Exception:  # noqa: BLE001
+        selected = event.get_extra("selected_provider") if event else None
+        if isinstance(selected, str) and selected:
+            model = plugin.context.get_provider_by_id(selected)
+        else:
+            locale = event.get_extra("locale") if event else None
+            kwargs = {"locale": locale} if isinstance(locale, str) else {}
+            model = await plugin.context.get_using_provider_async(umo=umo, **kwargs)
+        if model is not None and getattr(req, "image_urls", None):
+            from astrbot.core.astr_agent_runtime.main_agent import providers
+
+            config = dict_at(plugin._astrbot_config(umo), "agent", "config", "model")
+            fallbacks = providers.resolve_fallback_providers(
+                model, plugin.context, config.get("fallback_provider_ids", [])
+            )
+            model = providers.select_image_provider(model, req, fallbacks)
+        return model
+    except Exception as exc:
+        logger.debug(LOG_PREFIX + f"无法确定会话提供商：{type(exc).__name__}")
         return None
 
 
@@ -302,14 +302,8 @@ def dict_at(conf: object, *keys: str) -> dict:
 
 
 def astrbot_context_config(plugin: "MemoryPodPlugin", umo: str | None = None) -> dict:
-    """AstrBot 的上下文段：先读 4.29 的 agent_runner.config.compression，
-    没有时退回 4.30.3 的 agent.config.compression。"""
-    config = plugin._astrbot_config(umo)
-    for keys in _CONTEXT_CONFIG_PATHS:
-        section = dict_at(config, *keys)
-        if section:
-            return section
-    return {}
+    """仅读取 AstrBot 4.30 当前会话的上下文配置。"""
+    return dict_at(plugin._astrbot_config(umo), "agent", "config", "compression")
 
 
 def astrbot_turn_limit(plugin: "MemoryPodPlugin", umo: str | None = None) -> int:
@@ -347,7 +341,7 @@ def astrbot_window(
     config = getattr(provider, "provider_config", None)
     if isinstance(config, dict):
         try:
-            value = int(config.get(_PROVIDER_WINDOW_KEY, 0) or 0)
+            value = int(config.get("max_context_tokens", 0) or 0)
         except (TypeError, ValueError):
             value = 0
         if value > 0:

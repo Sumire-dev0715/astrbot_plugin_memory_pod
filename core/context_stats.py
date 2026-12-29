@@ -1,6 +1,6 @@
 """上下文统计：最近一次请求的估算构成与提供商上报的用量。
 
-AstrBot 自己负责截断与压缩上下文（PLAN 3.8.1），插件只记录自己看到的
+这里记录插件在压缩和截断之前看到的
 请求构成，供 `/mb_status` 与管理页的只读「上下文」面板展示：
 
 - 每轮的估算分项（系统提示词、插件开头块、工具声明、历史、本轮输入、
@@ -19,8 +19,7 @@ from dataclasses import dataclass, field
 
 from .turns import is_internal_message
 
-# AstrBot 4.29.4 摘要压缩后写回历史的摘要消息前缀
-# （core/agent/context/ 下的摘要模块，约 296 行）
+# 4.30 原生压缩器和插件使用相同的摘要格式。
 ASTRBOT_SUMMARY_PREFIX = "Our previous history conversation summary: "
 
 # 估算分项的键（顺序即 /mb_status 与管理页的展示顺序）

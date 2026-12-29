@@ -26,6 +26,7 @@ def test_schema_has_exactly_the_remaining_configs():
         "enable_memory",
         "enable_silence",
         "compression_by_session_model",
+        "compression_threshold_percent",
         "recall_max_files",
         "recall_full_files",
         "memory_reminder_turns",
@@ -132,7 +133,19 @@ def test_session_model_compression_is_off_by_default_and_has_no_model_setting():
     assert "跟随「启用长期记忆」总开关" in schema["hint"]
     assert "当前会话模型" in schema["hint"]
     assert "摘要失败或为空时不替换" in schema["hint"]
-    assert "压缩模型配置" in schema["hint"]
+    assert schema["description"] == "由本插件进行压缩上下文"
+    assert "低于 AstrBot" in schema["hint"] and "82%" in schema["hint"]
+
+
+def test_compression_threshold_follows_both_switches():
+    item = items()["compression_threshold_percent"]
+    assert item["condition"] == {
+        "enable_memory": True,
+        "compression_by_session_model": True,
+    }
+    assert item["type"] == "int" and item["default"] == 70
+    assert item["slider"] == {"min": 20, "max": 75, "step": 1}
+    assert "低于 AstrBot" in item["hint"] and "82%" in item["hint"]
 
 
 def test_dependent_configs_use_condition_so_the_page_can_hide_them():

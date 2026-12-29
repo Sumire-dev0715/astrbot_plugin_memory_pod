@@ -1,4 +1,4 @@
-"""用 AstrBot 4.29.4 的真实加载路径验证插件能实例化、注册 7 个工具。
+"""用 AstrBot 4.30.3 的真实加载路径验证插件能实例化、注册 7 个工具。
 
 仓库测试里的 ``__astrbot_llm_tool__`` 只是桩上的类属性；这里在
 ``--network none`` 的临时容器里导入插件并实例化，读取 AstrBot 自己的
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-IMAGE = "astrbot:4.29.4-dev"
+IMAGE = "astrbot:4.30.3-dev"
 
 DRIVER = r"""
 import json
@@ -69,7 +69,7 @@ def _docker_ready() -> bool:
 
 
 @pytest.mark.skipif(
-    not _docker_ready(), reason="需要 docker 与 astrbot:4.29.4-dev 镜像"
+    not _docker_ready(), reason=f"需要 docker 与 {IMAGE} 镜像"
 )
 def test_astrbot_registers_six_memory_tools_and_silence():
     completed = subprocess.run(

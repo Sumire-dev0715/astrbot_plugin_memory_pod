@@ -330,3 +330,15 @@ def test_reminder_marks_itself_as_system_notice(tmp_path):
     run(plugin._process_request(chat_event(), req))
     text = reminders(req)[0]
     assert "这是系统提醒，不要向用户提起它" in text
+
+
+def test_plugin_reminds_ten_percentage_points_or_one_round_early():
+    def wanted(estimate, turns):
+        return pkg_reminder.plan_reminder(
+            turn_count=1, every=0, estimate=estimate, window=1000,
+            turns=turns, turn_limit=10, compression_percent=60,
+        ).wanted
+
+    assert not wanted(499, 6)
+    assert wanted(500, 6)
+    assert wanted(499, 7)

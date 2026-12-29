@@ -86,6 +86,7 @@ const { boot, backend, assert, until, sleep, section, summary } = require("../ha
   assert(/缓存命中/.test(ctxText) && /命中率 7\d(\.\d)?%/.test(ctxText), "缓存命中率 6000/8400≈71%: " + (ctxText.match(/命中率[^ ]*/) || [])[0]);
   assert(/用户小明计划下周评审/.test(ctxText), "显示 AstrBot 压缩摘要");
   assert(/只读/.test(ctxText), "只读提示");
+  assert(/50%.*提醒.*60%.*压缩/.test(ctxText), "显示当前的提醒和压缩比例");
   assert(!find(".pane-detail button", "清除") && !find(".pane-detail button", "重置"), "上下文面板没有任何改动上下文的按钮");
   const widths = $$(".stackbar .seg").map((s) => s.style.width);
   console.log("  横条宽度:", widths);
@@ -114,7 +115,7 @@ const { boot, backend, assert, until, sleep, section, summary } = require("../ha
   const scopeRowsEl = $$(".row-scope");
   console.log("  可整理的处:", scopeRowsEl.map((r) => text(r)));
   click(find(".row-scope", "小本本 · Bot-A"));
-  await until(() => find(".pane-detail button", "开始整理"), "整理一处面板");
+  await until(() => $(".model-picker select") && find(".pane-detail button", "开始整理"), "整理一处面板");
   click(find(".pane-detail button", "开始整理"));
   await until(() => $(".plan"), "方案预览出现", 6000);
   const ops = $$(".ops .op");
@@ -156,7 +157,7 @@ const { boot, backend, assert, until, sleep, section, summary } = require("../ha
   click(find(".row-section", "整理"));
   await sleep(40);
   click(find(".pane-detail button", "整理全部记忆"));
-  await until(() => find(".pane-detail button", "整理全部记忆") && /共 \d+ 处/.test(text($(".pane-detail"))), "整理全部页");
+  await until(() => $(".model-picker select") && find(".pane-detail button", "整理全部记忆") && /共 \d+ 处/.test(text($(".pane-detail"))), "整理全部页");
   click(find(".pane-detail .actions button", "整理全部记忆"));
   await until(() => $(".sticky-actions") || /不需要整理|每一处都不需要/.test(text($(".pane-detail"))), "全部预览完成", 10000);
   console.log("  整理全部:", text($(".pane-detail")).slice(0, 300));

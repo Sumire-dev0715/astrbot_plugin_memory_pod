@@ -1,4 +1,4 @@
-"""AstrBot 上下文配置兼容读取：4.29 与 4.30.3 的配置路径不同。"""
+"""只读取 AstrBot 4.30 的上下文配置。"""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ def _plugin(tmp_path, config):
     return plugin
 
 
-def test_context_config_prefers_429_agent_runner_path(tmp_path):
-    """两条路径都在时用 4.29 的 agent_runner，不混用 4.30 的值。"""
+def test_context_config_ignores_legacy_path(tmp_path):
+    """存在旧版遗留配置时仍应使用当前会话的 agent 配置。"""
     plugin = _plugin(
         tmp_path,
         {
@@ -38,16 +38,16 @@ def test_context_config_prefers_429_agent_runner_path(tmp_path):
     )
 
     section = pkg_provider.astrbot_context_config(plugin)
-    assert section["max_turns"] == 5
-    assert plugin._astrbot_turn_limit() == 5
-    assert pkg_compression.keep_recent_ratio(plugin) == 0.2
+    assert section["max_turns"] == 9
+    assert plugin._astrbot_turn_limit() == 9
+    assert pkg_compression.keep_recent_ratio(plugin) == 0.3
     assert plugin._astrbot_window(None, None) == (
-        16000,
+        32000,
         "跟随 AstrBot 的上下文窗口兜底值",
     )
 
 
-def test_context_config_falls_back_to_430_agent_path(tmp_path):
+def test_context_config_reads_430_agent_path(tmp_path):
     """只有 4.30.3 的 agent.config.compression 时，轮数、窗口与保留比例都能读。"""
     plugin = _plugin(
         tmp_path,

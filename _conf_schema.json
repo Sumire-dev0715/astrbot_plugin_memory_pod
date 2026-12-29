@@ -7,7 +7,7 @@
       "enable_memory": {
         "description": "启用长期记忆",
         "type": "bool",
-        "hint": "开启后，插件把留言板、小本本、悄悄话三层的记忆索引接在系统提示词后面，每轮再按消息召回相关记忆，并向聊天模型提供 memory_read / memory_search / memory_write / memory_edit / memory_delete / memory_now / silence 七个工具。关闭后以上全部停止，已有记忆文件保留在磁盘上，随时可以再打开。",
+        "hint": "开启后，插件将记忆规则放在系统提示词里，随本轮用户消息附上留言板、小本本、悄悄话三层的可见记忆，每轮再按消息召回相关记忆，并向聊天模型提供 memory_read / memory_search / memory_write / memory_edit / memory_delete / memory_now / silence 七个工具。关闭后以上全部停止，已有记忆文件保留在磁盘上，随时可以再打开。",
         "default": true
       },
       "enable_silence": {
@@ -23,10 +23,25 @@
         "condition": {
           "enable_memory": true
         },
-        "description": "用当前会话模型压缩上下文",
+        "description": "由本插件进行压缩上下文",
         "type": "bool",
-        "hint": "默认关闭，跟随「启用长期记忆」总开关。开启后，上下文估算超过窗口的 70%、或达到 AstrBot 轮数上限减 2 时，插件用当前会话模型带着完整上下文写一份摘要，再交给 AstrBot 的压缩器做切分与保留最近轮次；摘要失败或为空时不替换，仍由 AstrBot 自己截断或压缩。不新增压缩模型配置，用的就是当前对话的模型。",
+        "hint": "默认关闭，跟随「启用长期记忆」总开关。开启后由当前会话模型提前生成摘要，额外请求一次。请将插件触发比例设得低于 AstrBot 的原生触发比例（4.30 默认 82%）。超限时 AstrBot 仍会截断旧对话，或按原生压缩模型配置将历史发给相应提供商。摘要失败或为空时不替换原文。",
         "default": false
+      },
+      "compression_threshold_percent": {
+        "condition": {
+          "enable_memory": true,
+          "compression_by_session_model": true
+        },
+        "description": "上下文压缩触发比例（%）",
+        "type": "int",
+        "hint": "按当前模型的上下文窗口估算。请设得低于 AstrBot 的原生触发比例（4.30 默认 82%），建议 60%～70%。插件会提前 10 个百分点提醒写记忆。例如设为 60%，到 50% 时提醒，到 60% 时尝试压缩。轮数上限也可能提前触发。",
+        "default": 70,
+        "slider": {
+          "min": 20,
+          "max": 75,
+          "step": 1
+        }
       },
       "recall_max_files": {
         "condition": {

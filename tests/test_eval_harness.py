@@ -229,3 +229,19 @@ def test_tool_schema_matches_astrbot_docstring_rules():
         "description": "作用域",
     }
     assert schema["parameters"]["properties"]["count"]["type"] == "integer"
+
+
+def test_turn_truncation_preserves_complete_tool_round():
+    messages = [
+        {"role": "system", "content": "角色"},
+        {"role": "user", "content": "旧的"},
+        {"role": "assistant", "content": "旧回答"},
+        {"role": "user", "content": "新的"},
+        {"role": "assistant", "tool_calls": [{"id": "1"}]},
+        {"role": "tool", "tool_call_id": "1", "content": "结果"},
+        {"role": "user", "_turn_continuation": True, "content": "图片"},
+    ]
+    assert harness._truncate_by_turns(messages, 2) == (messages, False)
+    kept = [messages[0], *messages[3:]]
+    assert harness._truncate_by_turns(messages, 1) == (kept, True)
+    assert harness._drop_oldest_turns(messages, 10) == (kept, True)

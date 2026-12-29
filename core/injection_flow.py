@@ -32,6 +32,7 @@ from astrbot.api import logger
 
 from . import (
     LOG_PREFIX,
+    compression,
     context_stats,
     expiry,
     history,
@@ -245,14 +246,20 @@ async def maybe_remind(
     every = max(
         0, plugin._int("memory_reminder_turns", DEFAULT_REMINDER_TURNS)
     )
-    window, _ = await plugin._resolve_window_for(umo)
+    turn = await compression.prepare_turn(plugin, event, req, rt)
+    if turn:
+        window = turn.window
+    else:
+        window, _ = await plugin._resolve_window_for(umo)
     plan = reminder.plan_reminder(
         turn_count=rt.turn_count,
         every=every,
         estimate=estimate,
         window=window,
-        turns=turns.conversation_turns(req.contexts or []),
-        turn_limit=plugin._astrbot_turn_limit(umo),
+        # req.contexts 还不含本轮输入，4.30 的轮数检查包含本轮。
+        turns=turns.conversation_turns(req.contexts) + 1,
+        turn_limit=turn.turn_limit if turn else plugin._astrbot_turn_limit(umo),
+        compression_percent=turn.percent if turn else None,
     )
     at_risk = bool(plan.context_reasons)
     if at_risk and rt.reminder_sent:
@@ -273,6 +280,8 @@ async def maybe_remind(
     if block:
         attach_temp_part(req, block, REMINDER_MARKER)
     if at_risk:
+        if turn:
+            turn.first_warning = not rt.reminder_sent
         rt.reminder_sent = True
 
 
@@ -539,6 +548,7 @@ async def index_block(
         self_profile=self_text,
         journal_files=journal_files,
     )
+    rt.self_text = self_text
     rt.index_loaded = True
     rt.index_day = today
     rt.index_journal_day = journal_today
