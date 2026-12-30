@@ -1480,6 +1480,55 @@
 
   // ------------------------------------------------------------ 管理：概览
 
+  function sharedCard(items) {
+    if (!items || !items.length) return null;
+    const list = h("div", { class: "stack" });
+    let busy = false;
+
+    async function change(item, restart) {
+      if (busy) return;
+      busy = true;
+      try {
+        if (restart || !item.enabled) {
+          const ok = await ui.confirm({
+            title: (restart ? t("sharedRestart") : t("sharedEnable")) + " · " + item.platform,
+            message: restart ? t("sharedRestartHint") : t("sharedWarning"),
+            confirmLabel: restart ? t("sharedRestart") : t("sharedEnable"),
+            danger: true,
+          });
+          if (!ok) return;
+        }
+        const payload = restart ? { action: "restart" } : { enabled: !item.enabled };
+        const data = await ui.apiPost("shared/context", Object.assign({ platform: item.platform }, payload));
+        S.ov.sharedContexts = data.sharedContexts;
+        paint(data.sharedContexts);
+        if (restart) ui.toast(t("sharedRestarted"), "info");
+      } catch (err) {
+        ui.toast(err.message, "error");
+      } finally {
+        busy = false;
+      }
+    }
+
+    function paint(rows) {
+      ui.replace(list, h("p", { class: "muted" }, t("sharedHint")), rows.map(function (item) {
+        return h("div", { class: "item-row" },
+          h("div", { class: "item-main" }, h("strong", {}, item.platform)),
+          h("div", { class: "item-actions" },
+            item.enabled ? h("button", { type: "button", class: "btn btn-sm", onclick: function () { return change(item, true); } }, t("sharedRestart")) : null,
+            h("button", {
+              type: "button", class: "btn btn-sm" + (item.enabled ? " btn-primary" : ""),
+              "data-fk": "shared:" + item.platform,
+              onclick: function () { return change(item, false); },
+            }, item.enabled ? t("sharedDisable") : t("sharedEnable"))
+          )
+        );
+      }));
+    }
+    paint(items);
+    return card(t("sharedTitle"), list);
+  }
+
   function OverviewSection() {
     const root = h("div", { class: "detail" });
     const ov = S.ov || {};
@@ -1510,6 +1559,7 @@
           t("statWhispersSub", { n: ui.fmtNum(whispers.length), files: ui.fmtNum(sum(whispers)) })
         )
       ),
+      sharedCard(ov.sharedContexts),
       card(
         t("quickActions"),
         h(
@@ -2256,7 +2306,7 @@
 
     function privateChats() {
       return ((S.ov && S.ov.whispers) || [])
-        .filter(function (item) { return item.kind === "private"; })
+        .filter(function (item) { return item.kind === "private" && !item.shared; })
         .sort(function (a, b) {
           return (b.lastActive || b.updatedAt || 0) - (a.lastActive || a.updatedAt || 0) || a.key.localeCompare(b.key);
         });

@@ -86,6 +86,9 @@ class FakePlugin:
         )
         self._sessions: dict = {}
         self._state_dir = base / "state"
+        self.shared = web_api.shared_context.SharedContext(self._state_dir)
+        meta = types.SimpleNamespace(name="aiocqhttp", id="Bot-A")
+        self._platform_insts = lambda: [types.SimpleNamespace(meta=lambda: meta)]
         self._background_gate = asyncio.Semaphore(1)
         self.config = {"enable_memory": True}
         self.invalidated: list = []
@@ -1709,3 +1712,30 @@ def test_consolidate_apply_skips_journal_in_whisper(tmp_path):
         "日记只写在小本本" in str(item.get("message") or "")
         for item in data["results"]
     )
+
+
+def test_shared_context_only_known_bots_and_persisted(tmp_path):
+    plugin, dashboard = setup(tmp_path)
+    assert raw(route(dashboard, "overview"))["sharedContexts"] == [
+        {"platform": "Bot-A", "enabled": False}
+    ]
+    for bad in ({"platform": "Bot-B", "enabled": True},
+                {"platform": "Bot-A", "enabled": "false"},
+                {"platform": "Bot-A", "action": "restart"}):
+        body(bad)
+        assert route(dashboard, "shared_dialog")["status"] == "error"
+    body({"platform": "Bot-A", "enabled": True})
+    assert raw(route(dashboard, "shared_dialog"))["sharedContexts"][0]["enabled"]
+    plugin, dashboard = setup(tmp_path)
+    assert plugin.shared.enabled == {"Bot-A"}
+    from unittest.mock import AsyncMock
+
+    plugin.context.conversation_manager = AsyncMock()
+    body({"platform": "Bot-A", "action": "restart"})
+    assert route(dashboard, "shared_dialog")["status"] == "ok"
+    plugin.context.conversation_manager.new_conversation.assert_awaited_once_with(
+        "Bot-A:FriendMessage:__whale_shared__", platform_id="Bot-A"
+    )
+    body({"platform": "Bot-A", "enabled": False})
+    assert not raw(route(dashboard, "shared_dialog"))["sharedContexts"][0]["enabled"]
+    assert not setup(tmp_path)[0].shared.enabled

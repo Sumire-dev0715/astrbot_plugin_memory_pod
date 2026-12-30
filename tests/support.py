@@ -68,6 +68,9 @@ def _ensure_astrbot_stubs():
 
             return decorator
 
+        def on_waiting_llm_request(self, *args, **kwargs):
+            return self._hook("__astrbot_on_waiting_llm_request__")
+
         def on_llm_request(self, *args, **kwargs):
             return self._hook("__astrbot_on_llm_request__")
 
@@ -291,6 +294,7 @@ def make_plugin(tmp_path, *, whisper_default=pkg_whisper_state.STATE_ON, **confi
     plugin._registry = pkg_registry.SessionRegistry(tmp_path / "sessions.json")
     plugin._history_cleanup_at = time.time()
     plugin._state_dir = tmp_path / "state"
+    plugin.shared = main.shared_context.SharedContext(plugin._state_dir)
     plugin._whisper_grants = pkg_whisper_state.WhisperGrants(
         plugin._state_dir / pkg_whisper_state.FILENAME, default=whisper_default
     )

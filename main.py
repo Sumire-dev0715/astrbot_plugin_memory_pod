@@ -49,6 +49,7 @@ from .core import (
     reminder,
     runtime,
     self_profile,
+    shared_context,
     silence as silence_state,
     status,
     tidy,
@@ -78,6 +79,8 @@ REMINDER_MARKER = injection_flow.REMINDER_MARKER
 
 
 class MemoryPodPlugin(Star):
+    plugin_name = PLUGIN_NAME
+
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context, config)
         self.config = config if config is not None else {}
@@ -100,6 +103,7 @@ class MemoryPodPlugin(Star):
             )
         self._history_cleanup_at = 0.0
         self._state_dir = data_dir / "state"
+        self.shared = shared_context.SharedContext(self._state_dir)
         self._registry = registry.SessionRegistry(data_dir / "sessions.json")
         # 悄悄话按人授权（PLAN 3.13.3）：状态存在 state/ 下，默认「无」；
         # 加载时把加载前已有悄悄话数据的私聊对象一次性迁移为「只读」
@@ -303,7 +307,7 @@ class MemoryPodPlugin(Star):
             speaker=info.sender_id,
             name=display,
             ts=time.time(),
-            session=origin.session_hash(info.umo),
+            session=origin.session_hash(shared_context.source(event).unified_msg_origin),
         )
 
     async def _audit_context(self, event: AstrMessageEvent) -> history.AuditContext:
@@ -330,12 +334,15 @@ class MemoryPodPlugin(Star):
                     except Exception:  # noqa: BLE001 - 群名只是审计附注
                         group = ""
         return history.AuditContext(
-            session=umo, group=group, admin=self._is_admin_event(event)
+            session=getattr(shared_context.source(event), "unified_msg_origin", umo),
+            group=group, admin=self._is_admin_event(event)
         )
 
     @staticmethod
     def _session_label(event: AstrMessageEvent) -> str:
         """会话的可读名称：群聊取平台提供的群名，私聊取对方昵称。"""
+        if isinstance(event, shared_context.MemoryEvent):
+            return "共享私聊"
         return identity.session_label(event)
 
     @staticmethod
@@ -392,7 +399,7 @@ class MemoryPodPlugin(Star):
         return ids
 
     def _guidance(self, umo: str = "") -> str:
-        return prompts.memory_guidance()
+        return prompts.memory_guidance(shared=shared_context.is_shared(umo))
 
     @staticmethod
     def _is_private_event(event: AstrMessageEvent) -> bool:
@@ -507,6 +514,8 @@ class MemoryPodPlugin(Star):
             return ""
         if not info.is_private:
             return whisper_state.STATE_NONE
+        if isinstance(event, shared_context.MemoryEvent):
+            return whisper_state.STATE_ON
         state = self._whisper_grants.state(platform, target)
         if (
             not migrate_legacy
@@ -557,6 +566,11 @@ class MemoryPodPlugin(Star):
 
     # ================================================================ 钩子
 
+    @filter.on_waiting_llm_request(priority=-100)
+    async def share_text_message(self, event: AstrMessageEvent):
+        """只接管已进入默认模型流程的 QQ 文字私聊。"""
+        await self.shared.handle(self, event)
+
     @filter.on_llm_request()
     async def inject_memory(
         self, event: AstrMessageEvent, req: ProviderRequest
@@ -564,6 +578,12 @@ class MemoryPodPlugin(Star):
         """请求前的介入点：记忆规范接进系统提示词，开头块与召回块作为本轮
         用户消息的附加内容。默认由 AstrBot 自己决定如何截断、压缩上下文；
         打开「由本插件进行压缩上下文」后由 on_agent_begin 钩子先写摘要。"""
+        event = shared_context.memory_event(self, event)
+        if isinstance(event, shared_context.MemoryEvent) and req.func_tool:
+            # 内部会话没有真实收件人，只开放本插件的记忆工具和沉默。
+            for tool in list(req.func_tool.tools):
+                if tool.name not in shared_context.TOOLS:
+                    req.func_tool.remove_tool(tool.name)
         try:
             await injection_flow.process_request(self, event, req)
         except Exception:  # noqa: BLE001 - 插件缺陷不能拖垮 LLM 请求链路
@@ -782,6 +802,7 @@ class MemoryPodPlugin(Star):
             scope(string): 作用域：board、notebook 或 whisper
             file(string): 文件名，可省略 .md，默认 MEMORY.md
         """
+        event = shared_context.memory_event(self, event)
         return await tools_read.memory_read(self, event, scope, file)
 
     @filter.llm_tool(name="memory_search")
@@ -805,6 +826,7 @@ class MemoryPodPlugin(Star):
             start_date(string): 可选，更新日期下限，YYYY-MM-DD（含当天）
             end_date(string): 可选，更新日期上限，YYYY-MM-DD（含当天）
         """
+        event = shared_context.memory_event(self, event)
         return await tools_read.memory_search(
             self, event, query, scope, mode, file, start_date, end_date
         )
@@ -859,6 +881,7 @@ class MemoryPodPlugin(Star):
             content(string): 完整正文，不含 frontmatter
             expires(string): 可选到期日 YYYY-MM-DD，只限留言板
         """
+        event = shared_context.memory_event(self, event)
         return await tools_write.memory_write(
             self, event, scope, file, type, description, content, expires
         )
@@ -886,6 +909,7 @@ class MemoryPodPlugin(Star):
             new_text(string): 新内容；append 与日记为追加正文
             description(string): 可选，同时更新一句话摘要
         """
+        event = shared_context.memory_event(self, event)
         return await tools_write.memory_edit(
             self, event, scope, file, mode, old_text, new_text, description
         )
@@ -905,6 +929,7 @@ class MemoryPodPlugin(Star):
             file(string): 要删除的文件名，可省略 .md
             reason(string): 删除原因，写进审计记录
         """
+        event = shared_context.memory_event(self, event)
         return await tools_write.memory_delete(self, event, scope, file, reason)
 
     @filter.llm_tool(name="memory_now")
@@ -927,6 +952,7 @@ class MemoryPodPlugin(Star):
             expires(string): 到期时间，如 30分钟、11-28 20:00
             remove(int): 删第几条（按显示序号）；0 不删
         """
+        event = shared_context.memory_event(self, event)
         return await tools_write.memory_now(self, event, mood, status, expires, remove)
 
     # ============================================================ 管理指令
@@ -948,6 +974,7 @@ class MemoryPodPlugin(Star):
         上下文统计与记忆在每次变更时已即时落盘。
         """
         self.dashboard.unregister()
+        await self.shared.close()
         # 先停整理任务：否则插件重载后旧实例的后台任务还会继续跑，
         # 写同一份 tidy/<作用域>.task.json，把新实例的方案覆盖掉
         await self.dashboard.stop_background()

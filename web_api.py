@@ -45,6 +45,7 @@ from .core import (
     origin,
     registry,
     self_profile,
+    shared_context,
     tidy,
     transfer,
     whisper_state,
@@ -378,6 +379,7 @@ class MemoryDashboard:
     def _routes(self) -> list[tuple[str, str, Callable[[], Awaitable[dict]], str]]:
         return [
             ("overview", "GET", self.overview, "记忆管理：三层记忆总览"),
+            ("shared/context", "POST", self.shared_dialog, "记忆管理：共享私聊上下文"),
             ("scope", "GET", self.scope_detail, "记忆管理：作用域详情"),
             ("file", "GET", self.file_detail, "记忆管理：读取记忆文件"),
             ("search", "GET", self.search, "记忆管理：全文搜索"),
@@ -590,6 +592,23 @@ class MemoryDashboard:
 
     # ------------------------------------------------------------ 查询
 
+    async def shared_dialog(self) -> dict:
+        body = await _body()
+        shared = self.plugin.shared
+        platform = body.get("platform")
+        if platform not in [row["platform"] for row in shared.options(self.plugin)]:
+            raise ApiError("请选择有效的 QQ 机器人")
+        try:
+            if body.get("action") == "restart":
+                await shared.restart(self.plugin, platform)
+            elif isinstance(body.get("enabled"), bool):
+                shared.configure(platform, body["enabled"])
+            else:
+                raise ApiError("请选择开关状态或新建对话")
+        except ValueError as exc:
+            raise ApiError(str(exc)) from exc
+        return _ok({"sharedContexts": shared.options(self.plugin)})
+
     async def overview(self) -> dict:
         plugin = self.plugin
         store = plugin._store
@@ -633,6 +652,9 @@ class MemoryDashboard:
                         if platform and target
                         else grants.default
                     )
+                    if target == shared_context.TARGET:
+                        item["shared"] = True
+                        item["whisperState"] = whisper_state.STATE_ON
                 whispers.append(item)
             return board_count, board_latest, notebooks, whispers
 
@@ -643,6 +665,7 @@ class MemoryDashboard:
         return _ok(
             {
                 "memoryEnabled": plugin._bool("enable_memory", True),
+                "sharedContexts": plugin.shared.options(plugin),
                 "board": {
                     "fileCount": board_count,
                     "updatedAt": board_latest,
@@ -1311,6 +1334,8 @@ class MemoryDashboard:
         platform, kind, target = self._whisper_identity(key)
         if kind != registry.KIND_PRIVATE or not platform or not target:
             raise ApiError("只有私聊可以设置悄悄话授权；群聊的悄悄话不受限制")
+        if target == shared_context.TARGET:
+            raise ApiError("共享私聊的悄悄话不按人授权")
         grants = self.plugin._whisper_grants
         if action == "on":
             state = whisper_state.STATE_ON
@@ -1905,6 +1930,8 @@ class MemoryDashboard:
             return
         if kind != registry.KIND_PRIVATE or not platform or not target:
             raise ApiError("看不出这个会话是不是私聊，不能把记忆移入悄悄话")
+        if target == shared_context.TARGET:
+            return
         state = self.plugin._whisper_grants.state(platform, target)
         if state != whisper_state.STATE_ON:
             raise ApiError(

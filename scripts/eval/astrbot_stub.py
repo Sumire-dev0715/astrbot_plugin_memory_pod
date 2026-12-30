@@ -53,6 +53,7 @@ class Filter:
     def _noop(*args, **kwargs):
         return lambda func: func
 
+    on_waiting_llm_request = _noop
     on_llm_request = _noop
     on_llm_response = _noop
     on_agent_begin = _noop
