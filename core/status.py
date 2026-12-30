@@ -2,7 +2,7 @@
 
 管理指令要回答"这段对话里记忆和上下文现在什么样"：
 
-- 三层记忆各有几个文件、本对话的悄悄话状态与遗忘计数；
+- 三层记忆各有几个文件、本机器人的遗忘计数；
 - 最近一次请求的估算构成与提供商上报的用量；插件刚加载、本会话还没
   发过请求时，从平台历史现场估算（拿不到人格提示词与本轮输入，结果
   略低于请求路径的口径）；
@@ -171,7 +171,7 @@ async def status_lines(
         "鲸群记忆 状态",
         f"记忆：{'启用' if plugin._bool('enable_memory', True) else '停用'}"
         f"（留言板 {len(board_files)} 个文件 / 小本本 {len(notebook_files)} 个文件"
-        f" / 本对话悄悄话 {len(whisper_files)} 个文件）",
+        f" / 本机器人悄悄话 {len(whisper_files)} 个文件）",
         f"上下文窗口：{window if window > 0 else '未知'}（{window_note or 'AstrBot 未提供'}）",
         limit_line,
         compression_line,
@@ -235,7 +235,7 @@ def forget_label(plugin: "MemoryPodPlugin", umo: str) -> str:
     count = len(plugin._whisper_scope(umo).forgotten_files())
     return (
         f"{plugin._forget_after_days()} 天没用到即遗忘"
-        f"（本对话悄悄话已遗忘 {count} 条）"
+        f"（本机器人悄悄话已遗忘 {count} 条）"
     )
 
 

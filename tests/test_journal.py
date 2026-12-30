@@ -615,7 +615,7 @@ def test_reminder_lines_name_only_notebook_and_private_notes():
     assert "今天还没写日记" in text
     assert "第一人称" in text and "不抄" in text
     assert "别人的私事不写进日记" in text
-    assert "笔记" in text and "没开就不记" in text
+    assert "笔记" in text and "悄悄话分类" in text
     assert "self.md" in text and "没有就不写" in text
 
 

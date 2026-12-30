@@ -62,10 +62,11 @@ async function pickTarget(p, query) {
 (async () => {
   await (await boot()).reset();
   const initial = (await backend("/overview")).data;
-  const privateKey = initial.whispers.find((item) => item.name === "小红").key;
+  const archiveKey = initial.whispers.find((item) => item.name === "小红").key;
+  const privateKey = initial.whispers.find((item) => item.category && item.platform === "Bot-A").key;
   // 造一段 Bot-C 的对话（没有小本本目录），给"拿不到机器人清单"的场景用
   const seededSession = await backend("/migrate/scope", {
-    from: { scope: "whisper", key: privateKey },
+    from: { scope: "whisper", key: archiveKey },
     to: { scope: "whisper", umo: "Bot-C:FriendMessage:30003" },
     files: ["health.md"],
     mode: "copy",
@@ -77,7 +78,7 @@ async function pickTarget(p, query) {
   await until(() => $(".nav-item"), "导航出现");
 
   section("M0 拿不到机器人清单时，这段对话自己的机器人仍是默认目标");
-  await openFile(p, "悄悄话", "30003", "health.md");
+  await openFile(p, "悄悄话", "Bot-C", "health.md");
   await p.fail("migrate/info", 1);
   await openMoveDialog(p, "移动到小本本");
   const fallback = $$(".overlay .move-target");
@@ -107,10 +108,10 @@ async function pickTarget(p, query) {
   await expectMove(p, beforeM1, "create", "health.md");
   const moved = await p.peek("notebook", "Bot-A", "health.md");
   assert(moved.content && /睡得不好/.test(moved.content), "小本本里有搬过去的内容");
-  const gone = await p.peek("whisper", privateKey, "health.md");
+  const gone = await p.peek("whisper", archiveKey, "health.md");
   assert(!gone.content, "悄悄话里原文件已经移走");
 
-  section("M2 小本本 → 悄悄话：按昵称、群名、备注搜索目标");
+  section("M2 小本本 → 悄悄话：按机器人搜索目标");
   const seeded = await p.bridge.apiPost("file/save", {
     scope: "whisper",
     key: privateKey,
@@ -125,17 +126,11 @@ async function pickTarget(p, query) {
   await openMoveDialog(p, "移动到悄悄话");
   const search = $(".overlay input[type=search]");
   assert(search, "有目标搜索框");
-  input(search, "小红");
+  input(search, "Bot-B");
   await sleep(30);
-  assert(visibleTargets(p).length === 1 && /小红/.test(text(visibleTargets(p)[0])), "按昵称搜索");
-  input(search, "合成测试群");
-  await sleep(30);
-  assert(visibleTargets(p).length === 1 && /产品群|合成测试群/.test(text(visibleTargets(p)[0])), "按群名搜索");
-  input(search, "产品群");
-  await sleep(30);
-  assert(visibleTargets(p).length === 1 && /产品群/.test(text(visibleTargets(p)[0])), "按备注搜索");
-  await pickTarget(p, "小红");
-  assert(/只有这段对话能读到/.test(text($(".overlay"))), "弹窗写明只有这段对话能读到");
+  assert(visibleTargets(p).length === 1 && /Bot-B/.test(text(visibleTargets(p)[0])), "按机器人搜索");
+  await pickTarget(p, "Bot-A");
+  assert(/所有群聊和私聊都可以读到/.test(text($(".overlay"))), "弹窗写明所有群聊和私聊都可以读到");
   click(find(".overlay button", "移动"));
   await until(() => find(".overlay button", "保留两份"), "同名冲突的三种选择");
   const conflictText = text($(".overlay"));
@@ -144,7 +139,7 @@ async function pickTarget(p, query) {
   assert(find(".overlay button", "取消") && find(".overlay button", "保留两份") && find(".overlay button", "覆盖"), "三种选择都在");
   assert(/plans-2\.md/.test(conflictText), "保留两份写明新文件名 plans-2.md");
   assert(/历史版本/.test(conflictText), "覆盖写明旧版进历史");
-  assert(/只有这段对话能读到/.test(conflictText), "冲突框也写明可见范围");
+  assert(/所有群聊和私聊都可以读到/.test(conflictText), "冲突框也写明可见范围");
   const beforeCancel = realMoveCalls(p).length;
   click(find(".overlay button", "取消"));
   await until(() => !$(".overlay"), "取消后关闭");
@@ -154,7 +149,7 @@ async function pickTarget(p, query) {
   section("M3 同名冲突：保留两份（第一次真实请求失败，重试成功）");
   await openFile(p, "小本本", null, "plans.md");
   await openMoveDialog(p, "移动到悄悄话");
-  await pickTarget(p, "小红");
+  await pickTarget(p, "Bot-A");
   click(find(".overlay button", "移动"));
   await until(() => find(".overlay button", "保留两份"), "冲突框");
   // 真正的请求失败时：弹出错误提示，冲突框留着可以重试，不会变成未处理的拒绝
@@ -188,7 +183,7 @@ async function pickTarget(p, query) {
   });
   await openFile(p, "小本本", null, "keep-calm.md");
   await openMoveDialog(p, "移动到悄悄话");
-  await pickTarget(p, "小红");
+  await pickTarget(p, "Bot-A");
   click(find(".overlay button", "移动"));
   await until(() => find(".overlay button", "覆盖"), "冲突框");
   const beforeM4 = realMoveCalls(p).length;
@@ -215,7 +210,7 @@ async function pickTarget(p, query) {
   assert(forgotten && forgotten.file === "health.md", "目标里的同名副本已经遗忘");
   await openFile(p, "小本本", null, "health.md");
   await openMoveDialog(p, "移动到悄悄话");
-  await pickTarget(p, "小红");
+  await pickTarget(p, "Bot-A");
   click(find(".overlay button", "移动"));
   await until(() => find(".overlay button", "覆盖"), "冲突框");
   const forgottenText = text($(".overlay"));
@@ -237,7 +232,7 @@ async function pickTarget(p, query) {
   section("M6 预演失败：提示原因，目标弹窗留着");
   await openFile(p, "小本本", null, "user-10001-hobby.md");
   await openMoveDialog(p, "移动到悄悄话");
-  await pickTarget(p, "小红");
+  await pickTarget(p, "Bot-A");
   const beforeDry = realMoveCalls(p).length;
   // 先清掉之前的错误提示，免得把旧提示当成这次失败
   p.$$("#toasts .toast-close").forEach((button) => button.click());

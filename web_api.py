@@ -45,10 +45,8 @@ from .core import (
     origin,
     registry,
     self_profile,
-    shared_context,
     tidy,
     transfer,
-    whisper_state,
     writer,
 )
 
@@ -379,7 +377,7 @@ class MemoryDashboard:
     def _routes(self) -> list[tuple[str, str, Callable[[], Awaitable[dict]], str]]:
         return [
             ("overview", "GET", self.overview, "记忆管理：三层记忆总览"),
-            ("shared/context", "POST", self.shared_dialog, "记忆管理：共享私聊上下文"),
+            ("shared/context", "POST", self.shared_dialog, "记忆管理：共享上下文"),
             ("scope", "GET", self.scope_detail, "记忆管理：作用域详情"),
             ("file", "GET", self.file_detail, "记忆管理：读取记忆文件"),
             ("search", "GET", self.search, "记忆管理：全文搜索"),
@@ -400,7 +398,6 @@ class MemoryDashboard:
             ("file/purge", "POST", self.file_purge, "记忆管理：彻底删除文件及其历史"),
             ("index/rebuild", "POST", self.index_rebuild, "记忆管理：重建索引"),
             ("whisper/remark", "POST", self.whisper_remark, "记忆管理：会话备注"),
-            ("whisper/grant", "POST", self.whisper_grant, "记忆管理：悄悄话按人授权"),
             ("whisper/purge", "POST", self.whisper_purge, "记忆管理：清除会话数据"),
             ("board/publish", "POST", self.board_publish, "记忆管理：发布留言板告示"),
             ("tidy/models", "GET", self.tidy_models, "记忆管理：可用的整理模型"),
@@ -602,7 +599,7 @@ class MemoryDashboard:
             if body.get("action") == "restart":
                 await shared.restart(self.plugin, platform)
             elif isinstance(body.get("enabled"), bool):
-                shared.configure(platform, body["enabled"])
+                shared.configure(platform, body["enabled"], body.get("groups"))
             else:
                 raise ApiError("请选择开关状态或新建对话")
         except ValueError as exc:
@@ -613,8 +610,14 @@ class MemoryDashboard:
         plugin = self.plugin
         store = plugin._store
         records = plugin._registry.all()
-        whisper_keys = sorted(set(store.whisper_keys()) | set(records))
+        platforms = {memstore.safe_key(p): p for p in plugin.platform_ids()}
+        for r in records.values():
+            if r.platform:
+                platforms[memstore.safe_key(r.platform)] = r.platform
         notebook_keys = store.notebook_keys()
+        for key in notebook_keys:
+            platforms.setdefault(key, key)
+        whisper_keys = sorted(set(store.whisper_keys()) | set(records) | set(platforms))
         board_scope = store.board_scope()
         notebook_scopes = {
             key: store.notebook_scope_by_key(key) for key in notebook_keys
@@ -624,7 +627,6 @@ class MemoryDashboard:
             for key in whisper_keys
             if store.whisper_scope_by_key(key) is not None
         }
-        grants = self.plugin._whisper_grants
 
         def collect() -> tuple[int, float, list[dict], list[dict]]:
             board_count, board_latest = _scan_scope(board_scope)
@@ -639,22 +641,11 @@ class MemoryDashboard:
                 count, latest = _scan_scope(scope) if scope else (0, 0.0)
                 item = _record_dict(key, records.get(key))
                 item.update(fileCount=count, updatedAt=latest)
-                if item["kind"] == registry.KIND_PRIVATE:
-                    # 管理页按人开、关悄悄话（PLAN 3.13.3）；群聊没有授权状态。
-                    # 旧目录没有登记记录时用配置里的平台 ID 还原真实身份，
-                    # 否则平台名里的非 ASCII 字符会让页面和运行时对不上。
-                    platform, _, target = self._whisper_identity(key)
-                    if platform and target:
-                        item["platform"] = platform
-                        item["target"] = target
-                    item["whisperState"] = (
-                        grants.state(platform, target)
-                        if platform and target
-                        else grants.default
-                    )
-                    if target == shared_context.TARGET:
-                        item["shared"] = True
-                        item["whisperState"] = whisper_state.STATE_ON
+                if key in platforms or (not item["umo"] and not registry.umo_from_key(key)):
+                    platform = platforms.get(key, key)
+                    item.update(platform=platform, category=True, name=platform)
+                elif item["kind"] != registry.KIND_OTHER:
+                    item["archive"] = True
                 whispers.append(item)
             return board_count, board_latest, notebooks, whispers
 
@@ -1302,71 +1293,6 @@ class MemoryDashboard:
 
     # ------------------------------------------------------------ 会话管理
 
-    def _whisper_identity(self, key: str) -> tuple[str, str, str]:
-        """悄悄话目录对应的 (机器人平台 ID, 会话类型, 对方 ID)。
-
-        登记簿有时用平台与目标；没有登记记录（升级前的旧目录）按目录名的
-        固定格式还原，并用当前平台 ID 核对哈希（平台名里的非 ASCII 字符在
-        目录名里被替换过）。还原不出来的返回空平台，调用方按不可授权处理。
-        """
-        record = self.plugin._registry.get(key)
-        platform, kind, target = registry.resolve_private_key(
-            key, self.plugin.platform_ids()
-        )
-        if record is not None:
-            platform = record.platform or platform
-            if record.kind != registry.KIND_OTHER:
-                kind = record.kind
-            target = record.target or target
-        return platform, kind, target
-
-    async def whisper_grant(self) -> dict:
-        """打开或关闭一段私聊的悄悄话（PLAN 3.13.3）。
-
-        state=on 打开；state=off 关闭——还有悄悄话内容就保留为只读，
-        没有内容就记为无。群聊的悄悄话没有授权状态，拒绝这个接口。
-        """
-        body = await _body()
-        key = self._scope_key(body.get("key"), SCOPE_WHISPER)
-        action = _text(body.get("state")).strip().lower()
-        if action not in ("on", "off"):
-            raise ApiError("state 只能是 on 或 off")
-        platform, kind, target = self._whisper_identity(key)
-        if kind != registry.KIND_PRIVATE or not platform or not target:
-            raise ApiError("只有私聊可以设置悄悄话授权；群聊的悄悄话不受限制")
-        if target == shared_context.TARGET:
-            raise ApiError("共享私聊的悄悄话不按人授权")
-        grants = self.plugin._whisper_grants
-        if action == "on":
-            state = whisper_state.STATE_ON
-            message = "已打开这段私聊的悄悄话"
-        else:
-            def has_content() -> bool:
-                store = self.plugin._store.whisper_scope_by_key(key)
-                return bool(
-                    store is not None
-                    and (store.list_files() or store.forgotten_files())
-                )
-
-            has_files = await asyncio.to_thread(has_content)
-            state = (
-                whisper_state.STATE_READONLY
-                if has_files
-                else whisper_state.STATE_NONE
-            )
-            message = (
-                "已关闭写入；已有悄悄话保留为只读"
-                if has_files
-                else "已关闭；这段私聊没有悄悄话"
-            )
-        await asyncio.to_thread(grants.set_state, platform, target, state)
-        # 状态改了，开头块下一轮必须刷新；只作废这段会话的快照
-        self.plugin.invalidate_scope(SCOPE_WHISPER, key)
-        return _ok(
-            {"key": key, "state": state, "label": whisper_state.STATE_LABELS[state]},
-            message,
-        )
-
     async def whisper_remark(self) -> dict:
         body = await _body()
         key = self._scope_key(body.get("key"), SCOPE_WHISPER)
@@ -1829,27 +1755,6 @@ class MemoryDashboard:
         reports = await self.transfer.import_bundle(scopes, policy)
         for item in scopes:
             self._changed_ref(item.ref)
-        # 导入是管理员把备份原样放回；不拦只读/无的悄悄话（否则数据丢了就
-        # 恢复不回来），但「无」的定义是没有悄悄话层，刚写进内容后不能继续
-        # 留在「无」，按已有悄悄话的老规矩记为只读。
-        for item, report in zip(scopes, reports):
-            if item.ref.scope != SCOPE_WHISPER:
-                continue
-            counts = report.get("counts") or {}
-            if not (counts.get("added") or counts.get("replaced")):
-                continue
-            platform, kind, target = self._whisper_identity(item.ref.key)
-            if kind != registry.KIND_PRIVATE or not platform or not target:
-                continue
-            grants = self.plugin._whisper_grants
-            if grants.state(platform, target) == whisper_state.STATE_NONE:
-                await asyncio.to_thread(
-                    grants.set_state,
-                    platform,
-                    target,
-                    whisper_state.STATE_READONLY,
-                )
-                self.plugin.invalidate_scope(SCOPE_WHISPER, item.ref.key)
         written = sum(
             r["counts"]["added"] + r["counts"]["replaced"] for r in reports
         )
@@ -1867,10 +1772,10 @@ class MemoryDashboard:
                 raise ApiError("会话标识只能用于悄悄话")
             if dst_umo.count(":") < 2:
                 raise ApiError("会话标识的格式是 平台ID:消息类型:会话ID")
-            dst = transfer.ScopeRef(SCOPE_WHISPER, memstore.safe_key(dst_umo))
-        elif target.get("scope") == SCOPE_NOTEBOOK and target.get("platform"):
+            dst = transfer.ScopeRef(SCOPE_WHISPER, memstore.safe_key(transfer.check_platform(dst_umo.split(":", 1)[0])))
+        elif target.get("scope") in (SCOPE_NOTEBOOK, SCOPE_WHISPER) and target.get("platform"):
             platform = transfer.check_platform(target.get("platform"))
-            dst = transfer.ScopeRef(SCOPE_NOTEBOOK, memstore.safe_key(platform))
+            dst = transfer.ScopeRef(target["scope"], memstore.safe_key(platform))
         else:
             dst = self._ref(target)
         raw_files = body.get("files")
@@ -1881,10 +1786,6 @@ class MemoryDashboard:
         )
         dry_run = bool(body.get("dryRun"))
         mode = _text(body.get("mode") or transfer.MODE_COPY).strip().lower()
-        if dst.scope == SCOPE_WHISPER:
-            # 「移动到悄悄话」只能移到状态为「开」的对象（PLAN 3.13.3）；
-            # 复制与移动、预览与执行都按同一口径拦，别让批量迁移绕过单文件移动的检查
-            self._require_open_whisper(dst.key)
         report = await self.transfer.transfer(
             src,
             dst,
@@ -1911,33 +1812,12 @@ class MemoryDashboard:
         """移动单个文件的目标；小本本可以只给平台 ID（还没有目录也能搬进去）。"""
         if (
             isinstance(raw, dict)
-            and raw.get("scope") == SCOPE_NOTEBOOK
+            and raw.get("scope") in (SCOPE_NOTEBOOK, SCOPE_WHISPER)
             and raw.get("platform")
         ):
             platform = transfer.check_platform(raw.get("platform"))
-            return transfer.ScopeRef(SCOPE_NOTEBOOK, memstore.safe_key(platform))
+            return transfer.ScopeRef(raw["scope"], memstore.safe_key(platform))
         return self._ref(raw)
-
-    def _require_open_whisper(self, key: str) -> None:
-        """搬到悄悄话的目标必须是状态为「开」的私聊（PLAN 3.13.3）。
-
-        群聊的悄悄话没有授权状态，行为与以前一样放行；还原不出私聊/群聊
-        身份的目录（OtherMessage、旧目录格式不对）不能当成群聊放行，一律
-        拒绝——否则构造一个任意 key 就能绕过授权写进悄悄话。
-        """
-        platform, kind, target = self._whisper_identity(key)
-        if kind == registry.KIND_GROUP:
-            return
-        if kind != registry.KIND_PRIVATE or not platform or not target:
-            raise ApiError("看不出这个会话是不是私聊，不能把记忆移入悄悄话")
-        if target == shared_context.TARGET:
-            return
-        state = self.plugin._whisper_grants.state(platform, target)
-        if state != whisper_state.STATE_ON:
-            raise ApiError(
-                "目标私聊的悄悄话不是「开」状态，不能移入；"
-                "请先在「管理 → 悄悄话授权」里打开"
-            )
 
     async def migrate_file(self) -> dict:
         """文件详情里的移动（PLAN 3.12.2）：悄悄话与小本本之间搬一个文件。
@@ -1957,9 +1837,6 @@ class MemoryDashboard:
             raise ApiError("留言板不参与移动")
         if src.scope == dst.scope:
             raise ApiError("移动只在小本本和悄悄话之间进行")
-        if dst.scope == SCOPE_WHISPER:
-            # 前后端都要拦：页面只列出「开」的私聊，这里再检查一次
-            self._require_open_whisper(dst.key)
         name = self._file_name(body.get("file"))
         conflict = _text(body.get("conflict")).strip().lower()
         if conflict not in MOVE_CONFLICTS:

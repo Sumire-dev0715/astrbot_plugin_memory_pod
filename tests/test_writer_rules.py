@@ -164,7 +164,7 @@ def test_journal_target_only_append():
         admin=False,
     )
     assert not ops and "日记只写在小本本" in skipped[0]
-    assert "笔记" in skipped[0] and "没开就不记" in skipped[0]
+    assert "笔记" in skipped[0] and "悄悄话分类" in skipped[0]
 
     ops, skipped = validate(
         [{"op": "write", "scope": "whisper", "file": "diary.md",

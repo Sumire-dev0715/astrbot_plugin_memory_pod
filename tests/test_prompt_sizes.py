@@ -84,7 +84,8 @@ def test_index_shell_counts_board_profile_and_journal_headings():
     sizes = prompt_sizes.collect_sizes()
     # 旧实现只量包裹与小本本/悄悄话标题（约 90 字），漏掉留言板标题、
     # 人物档案标题、“其余告示只列标题”提示；3.13.5 又加了日记文件段。
-    assert sizes["index_shell"] >= 180
+    # 2.7.1 已移除开关授权段，其他标题保持齐全。
+    assert sizes["index_shell"] >= 150
 
 
 def test_cli_json_output():

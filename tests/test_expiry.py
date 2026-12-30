@@ -513,7 +513,7 @@ def test_daily_refresh_uses_configured_timezone(tmp_path, monkeypatch):
     second = run(plugin._index_block(rt, event))
     assert rt.index_day == date(2026, 11, 7)
     # 私聊开头块现在总带着悄悄话状态（PLAN 3.13.3）；过期的告示必须撤下
-    assert "当天告示正文" not in second
+    assert "当天告示正文" not in (second or "")
 
 
 def test_management_page_renewal_refreshes_every_session_opening(tmp_path):

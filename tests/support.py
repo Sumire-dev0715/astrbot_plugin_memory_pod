@@ -182,7 +182,6 @@ pkg_registry = importlib.import_module(f"{PACKAGE}.core.registry")
 pkg_reminder = importlib.import_module(f"{PACKAGE}.core.reminder")
 pkg_silence = importlib.import_module(f"{PACKAGE}.core.silence")
 pkg_tidy = importlib.import_module(f"{PACKAGE}.core.tidy")
-pkg_whisper_state = importlib.import_module(f"{PACKAGE}.core.whisper_state")
 pkg_writer = importlib.import_module(f"{PACKAGE}.core.writer")
 
 
@@ -273,13 +272,7 @@ class FakeProvider:
         return types.SimpleNamespace(completion_text=reply)
 
 
-def make_plugin(tmp_path, *, whisper_default=pkg_whisper_state.STATE_ON, **config):
-    """搭一个插件实例。
-
-    whisper_default 是悄悄话授权的默认状态：生产默认「无」，这里默认
-    「开」，让与授权无关的旧用例继续按原样写悄悄话；授权相关的用例自己
-    调 set_state 指定三种状态。
-    """
+def make_plugin(tmp_path, **config):
     plugin = object.__new__(main.MemoryPodPlugin)
     plugin.context = FakeContext()
     plugin.config = {
@@ -295,9 +288,6 @@ def make_plugin(tmp_path, *, whisper_default=pkg_whisper_state.STATE_ON, **confi
     plugin._history_cleanup_at = time.time()
     plugin._state_dir = tmp_path / "state"
     plugin.shared = main.shared_context.SharedContext(plugin._state_dir)
-    plugin._whisper_grants = pkg_whisper_state.WhisperGrants(
-        plugin._state_dir / pkg_whisper_state.FILENAME, default=whisper_default
-    )
     plugin._now = pkg_now.NowState(plugin._state_dir / pkg_now.FILENAME)
     plugin._tasks = set()
     plugin._last_sweep = {}

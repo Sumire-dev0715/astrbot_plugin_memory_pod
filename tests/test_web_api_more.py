@@ -5,7 +5,6 @@ from __future__ import annotations
 from support import (
     pkg_context_stats,
     pkg_memstore,
-    pkg_whisper_state,
     run,
     thing,
 )
@@ -234,106 +233,18 @@ def _private_key(umo: str) -> str:
     return pkg_memstore.safe_key(umo)
 
 
-def test_migrate_scope_requires_open_whisper_target(tmp_path):
-    """批量迁移和单文件移动一样：目标悄悄话不是「开」就拒绝（PLAN 3.13.3）。"""
+def test_migrate_to_whisper_by_platform_without_grants(tmp_path):
     plugin, dashboard = setup(tmp_path)
-    call(
-        plugin._store.notebook_scope("Bot-A").write(
-            "note.md", thing("note", body="内容")
-        )
-    )
-    umo = "Bot-A:FriendMessage:10001"
-    key = _private_key(umo)
-    plugin._whisper_grants.set_state("Bot-A", "10001", pkg_whisper_state.STATE_NONE)
-
-    body(
-        {
-            "from": {"scope": "notebook", "key": "Bot-A"},
-            "to": {"scope": "whisper", "key": key},
-            "dryRun": True,
-        }
-    )
-    preview = route(dashboard, "migrate_scope")
-    assert preview["status"] == "error"
-    assert "开" in preview["message"]
-
-    body(
-        {
-            "from": {"scope": "notebook", "key": "Bot-A"},
-            "to": {"scope": "whisper", "key": key},
-            "mode": "move",
-        }
-    )
-    moved = route(dashboard, "migrate_scope")
-    assert moved["status"] == "error"
-    assert run(plugin._store.notebook_scope("Bot-A").read("note.md"))
-    assert not run(plugin._store.whisper_scope_by_key(key).read("note.md"))
-
-    plugin._whisper_grants.set_state("Bot-A", "10001", pkg_whisper_state.STATE_ON)
-    body(
-        {
-            "from": {"scope": "notebook", "key": "Bot-A"},
-            "to": {"scope": "whisper", "key": key},
-        }
-    )
-    allowed = route(dashboard, "migrate_scope")
-    assert allowed["status"] == "ok", allowed
-    assert run(plugin._store.whisper_scope_by_key(key).read("note.md"))
+    call(plugin._store.notebook_scope("Bot-A").write("n.md", thing("n")))
+    for target in ({"platform":"Bot-A"}, {"umo":"Bot-A:GroupMessage:123"}):
+        body({"from":{"scope":"notebook","key":"Bot-A"},
+              "to":{"scope":"whisper", **target}})
+        result = route(dashboard, "migrate_scope")
+        assert result["status"] == "ok", result
+        assert plugin._store.whisper_scope("Bot-A").exists("n.md")
 
 
-def test_migrate_scope_requires_open_target_for_new_umo(tmp_path):
-    """页面里手填的新会话 UMO 也要先打开授权，不能凭一个 key 新建悄悄话。"""
-    plugin, dashboard = setup(tmp_path)
-    call(
-        plugin._store.notebook_scope("Bot-A").write(
-            "note.md", thing("note", body="内容")
-        )
-    )
-    body(
-        {
-            "from": {"scope": "notebook", "key": "Bot-A"},
-            "to": {"scope": "whisper", "umo": "Bot-A:FriendMessage:10002"},
-        }
-    )
-    result = route(dashboard, "migrate_scope")
-    assert result["status"] == "error"
-    assert "开" in result["message"]
-    assert not run(
-        plugin._store.whisper_scope_by_key(
-            _private_key("Bot-A:FriendMessage:10002")
-        ).read("note.md")
-    )
-
-
-def test_migrate_file_rejects_unrecognized_whisper_key(tmp_path):
-    """还原不出私聊/群聊身份的 key 不能当成群聊放行。"""
-    plugin, dashboard = setup(tmp_path)
-    call(
-        plugin._store.notebook_scope("Bot-A").write(
-            "note.md", thing("note", body="内容")
-        )
-    )
-    body(
-        {
-            "from": {"scope": "notebook", "key": "Bot-A"},
-            "to": {"scope": "whisper", "key": "unrecognized_key"},
-            "file": "note.md",
-            "conflict": "overwrite",
-            "dryRun": True,
-        }
-    )
-
-    result = route(dashboard, "migrate_file")
-
-    assert result["status"] == "error"
-    assert "私聊" in result["message"]
-    assert not plugin._store.whisper_scope_by_key("unrecognized_key").exists(
-        "note.md"
-    )
-
-
-def test_import_into_none_whisper_becomes_readonly(tmp_path):
-    """导入是管理员恢复备份；写进「无」的悄悄话后要记成只读，不留「无却有内容」。"""
+def test_import_into_legacy_whisper_preserves_backup(tmp_path):
     plugin, dashboard = setup(tmp_path)
     source_umo = "Bot-A:FriendMessage:10001"
     source_key = _private_key(source_umo)
@@ -349,7 +260,6 @@ def test_import_into_none_whisper_becomes_readonly(tmp_path):
 
     target_umo = "Bot-A:FriendMessage:10002"
     target_key = _private_key(target_umo)
-    plugin._whisper_grants.set_state("Bot-A", "10002", pkg_whisper_state.STATE_NONE)
     bundle["scopes"][0]["key"] = target_key
     bundle["scopes"][0]["session"] = {"umo": target_umo}
 
@@ -361,7 +271,3 @@ def test_import_into_none_whisper_becomes_readonly(tmp_path):
 
     assert applied["status"] == "ok", applied
     assert run(plugin._store.whisper_scope_by_key(target_key).read("secret.md"))
-    assert (
-        plugin._whisper_grants.state("Bot-A", "10002")
-        == pkg_whisper_state.STATE_READONLY
-    )

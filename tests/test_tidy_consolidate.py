@@ -356,7 +356,7 @@ def test_tidy_scope_label_does_not_leak_group_name(tmp_path):
     label = pkg_tidy.scope_label("whisper", key)
     assert "987654321" not in label
     assert "GroupMessage" not in label
-    assert "这段对话的悄悄话" in label
+    assert "这台机器人的悄悄话" in label
 
 
 def test_invalid_merge_write_blocks_deletes(tmp_path):

@@ -52,7 +52,7 @@ def test_management_routes_ignore_old_dirs(tmp_path):
 
     overview = raw(route(dashboard, "overview"))
     assert overview["board"]["fileCount"] == 0
-    assert overview["notebooks"] == [] and overview["whispers"] == []
+    assert overview["notebooks"] == [] and all(row["category"] and not row["fileCount"] for row in overview["whispers"])
 
     query(scope="board")
     detail = raw(route(dashboard, "scope_detail"))

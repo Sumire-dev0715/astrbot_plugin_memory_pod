@@ -216,16 +216,16 @@ def test_group_keeps_journal_whisper_status_and_mood_out(tmp_path):
     group_block = run(plugin._index_block(main.RuntimeSession(), group))
     assert group_block is not None
     assert "我的群聊设定。" in group_block
-    # 日记文件段与悄悄话状态段仍然只在私聊
+    # 日记文件段只在私聊，所有窗口都不注入授权状态
     assert "# 日记文件" not in group_block
     assert "状态：" not in group_block
 
-    # 私聊里这两段照旧出现，证明日记清单本身没坏
+    # 私聊里日记清单照旧出现，证明日记清单本身没坏
     private_block = run(plugin._index_block(main.RuntimeSession(), private_event()))
     assert private_block is not None
     assert "# 日记文件" in private_block
     assert f"journal-{today}.md" in private_block
-    assert "状态：" in private_block
+    assert "状态：" not in private_block
 
     # 心情与近况仍然只显示在私聊
     run(plugin.memory_now(private_event(), mood="今天很开心"))

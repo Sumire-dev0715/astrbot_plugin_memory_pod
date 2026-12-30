@@ -4,7 +4,7 @@ main.py 只保留 ``@filter.llm_tool`` 注册入口、参数 docstring（AstrBot
 生成工具 schema）和平台适配用的 ``_bot_name``；本模块负责写入类工具的
 校验与实现：
 
-- 写前的统一拦截：插件停用、日记只能写小本本、悄悄话授权不足时的
+- 写前的统一拦截：插件停用、日记只能写小本本时的
   拒绝回执与拒绝审计；
 - 写入层需要的文件清单与类型表（含已遗忘副本）、整篇重写前的「看过」
   校验、留言板告示到期日的沿用；
@@ -35,10 +35,8 @@ from . import (
     memstore,
     now as now_state,
     prompts,
-    registry,
     runtime,
     self_profile,
-    whisper_state,
     writer,
 )
 
@@ -59,7 +57,7 @@ def _journal_scope_refusal(scope: str, file: str, mem_type: str = "") -> str:
     """日记写到小本本以外的作用域时的统一回执（PLAN 3.13.5）。
 
     ``file=journal``、``type=journal``、按日期命名的日记文件都算日记；
-    悄悄话、留言板与群聊的悄悄话一律拒绝，回执说明可以记成悄悄话笔记。
+    悄悄话和留言板一律拒绝，回执说明可以记成悄悄话笔记。
     """
     if scope == memstore.SCOPE_NOTEBOOK:
         return ""
@@ -87,11 +85,7 @@ async def _record_denied_journal(
     scope: str,
     file: str,
 ) -> None:
-    """悄悄话里写日记被日记规则拒绝时也留一条审计（PLAN 3.13.3）。
-
-    日记规则的拒绝发生在授权检查之前；授权为「只读/无」时原来的
-    拒绝审计不能丢，否则悄悄话写入被拒就没有记录了。
-    """
+    """记录日记写错分类的拒绝审计。"""
     if scope != memstore.SCOPE_WHISPER:
         return
     umo = str(getattr(event, "unified_msg_origin", "") or "")
@@ -108,57 +102,6 @@ async def _record_denied_journal(
         )
     except Exception:  # noqa: BLE001 - 审计失败不能改变拒绝本身
         logger.warning(LOG_PREFIX + "日记拒绝写入的审计失败", exc_info=True)
-
-
-async def _whisper_write_refusal(
-    plugin: "MemoryPodPlugin",
-    event: AstrMessageEvent,
-    scope: str,
-    file: str,
-) -> str:
-    """写悄悄话被授权规则拒绝时返回回执；允许写入返回空串。
-
-    只管 scope=whisper：小本本、留言板和写进小本本的日记不受悄悄话授权
-    影响（PLAN 3.13.3 只要求拒绝写悄悄话）。管理员也不例外。拒绝也要进
-    审计：只记哪个文件、谁、为什么，不碰正文，也不留历史或回收站。
-    日记写到悄悄话在工具入口就按"只写小本本"拒绝（PLAN 3.13.5），
-    不会走到这里。
-    """
-    if scope != memstore.SCOPE_WHISPER:
-        return ""
-    state = plugin._whisper_grant_state(event)
-    if state in ("", whisper_state.STATE_ON):
-        return ""
-    label = whisper_state.STATE_LABELS.get(
-        state, whisper_state.STATE_LABELS[whisper_state.STATE_NONE]
-    )
-    if state == whisper_state.STATE_READONLY:
-        reason = (
-            f"这段私聊的悄悄话是「{label}」：写入权限已经关掉，"
-            "以前写下的内容还能读、会被召回。"
-        )
-    else:
-        reason = f"这段私聊的悄悄话是「{label}」：还没有开过悄悄话层，不能写。"
-    receipt = (
-        reason
-        + "如果这条内容可以公开，请改记小本本（scope=notebook）；"
-        "如果不方便公开，就不要记，只在对话里说。"
-    )
-    umo = str(getattr(event, "unified_msg_origin", "") or "")
-    sender_id, _ = plugin._sender_identity(event)
-    store = plugin._whisper_scope(umo)
-    try:
-        await asyncio.to_thread(
-            store.record_denied_write,
-            file,
-            reason=reason,
-            actor=plugin._event_actor(event),
-            source=sender_id,
-            audit=await plugin._audit_context(event),
-        )
-    except Exception:  # noqa: BLE001 - 审计失败不能改变拒绝本身
-        logger.warning(LOG_PREFIX + "悄悄话拒绝写入的审计失败", exc_info=True)
-    return receipt
 
 
 async def _tool_files(store: memstore.ScopeStore) -> set[str]:
@@ -276,7 +219,7 @@ async def _rewrite_problem(
 async def _visible_files(
     plugin: "MemoryPodPlugin", event: AstrMessageEvent
 ) -> set[str]:
-    """当前这条消息能看到的记忆文件：留言板、小本本与本对话悄悄话。"""
+    """当前这条消息能看到的记忆文件：留言板、小本本与本机器人的悄悄话。"""
     umo = str(getattr(event, "unified_msg_origin", "") or "")
     stores = [plugin._board_scope(), plugin._notebook_scope(event)]
     if umo:
@@ -352,9 +295,6 @@ async def memory_write(
     if refused_journal:
         await _record_denied_journal(plugin, event, scope, raw_file)
         return refused_journal
-    denied = await _whisper_write_refusal(plugin, event, scope, raw_file)
-    if denied:
-        return denied
     if raw_file.lower() == writer.JOURNAL_TARGET:
         return (
             "写日记请用 memory_edit（scope=notebook，"
@@ -472,9 +412,6 @@ async def memory_edit(
     if refused_journal:
         await _record_denied_journal(plugin, event, scope, raw_file)
         return refused_journal
-    denied = await _whisper_write_refusal(plugin, event, scope, raw_file)
-    if denied:
-        return denied
     is_journal = raw_file.lower() == writer.JOURNAL_TARGET
     name = writer.JOURNAL_TARGET if is_journal else writer.normalize_file(raw_file)
     files = await _tool_files(store)
@@ -560,9 +497,6 @@ async def memory_delete(
     if store is None:
         return refused
     raw_file = (file or "").strip()
-    denied = await _whisper_write_refusal(plugin, event, scope, raw_file)
-    if denied:
-        return denied
     name = writer.normalize_file(raw_file)
     if scope == memstore.SCOPE_NOTEBOOK and self_profile.is_self_name(name):
         return (
@@ -633,8 +567,7 @@ async def memory_now(
     if disabled:
         return disabled
     umo = str(getattr(event, "unified_msg_origin", "") or "")
-    platform, kind, _target = registry.parse_umo(umo)
-    if kind != registry.KIND_PRIVATE:
+    if not plugin._is_private_event(event):
         return "心情和近况只在私聊里记录；群聊里不显示，也不能写。"
     platform = identity.platform_key(event)
     if not platform:

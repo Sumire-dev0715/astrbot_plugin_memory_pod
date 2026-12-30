@@ -63,10 +63,14 @@ const { boot, backend, assert, until, sleep, section, summary } = require("../ha
   assert(/不能再查看或恢复|无法/.test(pt) && /\.trash-scopes/.test(pt), "清除确认写清后果与取回位置");
   click(find(".overlay button", "取消"));
   await until(() => !$(".overlay"), "取消清除");
-  // 新建悄悄话
-  click(find(".list-head button", "新建"));
+  // 旧存档保留历史，新增记忆只写到机器人分类。
+  click(find(".back-link", "全部对话"));
   await until(() => $(".overlay"), "备注有未保存修改，新建前要确认");
   click(find(".overlay button", "放弃修改"));
+  await until(() => find(".row-conv", "Bot-A · 悄悄话"), "选择机器人");
+  click(find(".row-conv", "Bot-A · 悄悄话"));
+  await until(() => find(".list-head button", "新建"), "分类可新建");
+  click(find(".list-head button", "新建"));
   await until(() => $(".editor input"), "编辑器");
   click(find(".detail-head button", "取消"));
   await sleep(50);
@@ -102,8 +106,8 @@ const { boot, backend, assert, until, sleep, section, summary } = require("../ha
   await sleep(60);
   const sections = $$(".row-section").map((r) => text(r));
   console.log("  管理分区:", sections);
-  assert(sections.length === 5, "管理五个分区");
-  assert(find(".row-section", "悄悄话授权"), "有悄悄话授权分区");
+  assert(sections.length === 4, "管理四个分区");
+  assert(!find(".row-section", "悄悄话授权"), "不再需要授权分区");
   click(find(".row-section", "概览"));
   await sleep(60);
   console.log("  概览:", text($(".pane-detail")).slice(0, 300));
@@ -240,10 +244,13 @@ const { boot, backend, assert, until, sleep, section, summary } = require("../ha
 
   await backend("/__add_legacy_whisper_journal");
   click(find(".nav-item", "悄悄话"));
-  await until(() => find(".row-conv", "产品讨论群") || find(".row", "group-secret.md"), "回到悄悄话");
+  await until(() => find(".back-link", "全部对话") || find(".row-conv", "产品讨论群"), "恢复上次选择的分类");
+  if (find(".back-link", "全部对话")) click(find(".back-link", "全部对话"));
+  await until(() => find(".row-conv", "产品讨论群"), "回到悄悄话");
   const conversation = find(".row-conv", "产品讨论群");
   if (conversation) {
     click(conversation);
+    await until(() => find(".row", "group-secret.md"), "等待旧群聊存档切换完成");
   }
   click($(".topbar-actions button"));
   section("F 已有日记原地编辑");

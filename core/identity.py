@@ -64,7 +64,7 @@ class IdentityInfo:
 def _event_umo(event) -> str:
     """事件的 UMO；自定义事件把它做成会抛异常的 property 时按空串。"""
     try:
-        return str(getattr(event, "unified_msg_origin", "") or "")
+        return str(getattr(event, "memory_source_umo", None) or getattr(event, "unified_msg_origin", "") or "")
     except Exception:  # noqa: BLE001 - 身份取不到不能中断请求
         return ""
 

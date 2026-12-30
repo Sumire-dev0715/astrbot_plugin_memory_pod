@@ -49,7 +49,7 @@ def notebook(plugin, platform="Bot-A"):
 
 
 def whisper(plugin, event):
-    return plugin._store.whisper_scope(pkg_memstore.safe_key(event.unified_msg_origin))
+    return plugin._store.whisper_scope(event.get_platform_id())
 
 
 def read_audit(store):
@@ -274,7 +274,7 @@ def test_memory_edit_journal_uses_plugin_chosen_file(tmp_path):
     )
     assert "日记只写在小本本" in receipt and "笔记" in receipt
     whisper = plugin._store.whisper_scope(
-        pkg_memstore.safe_key("Bot-A:FriendMessage:123")
+        "Bot-A"
     )
     assert not [name for name in whisper.list_files() if name.startswith("journal-")]
 
@@ -366,10 +366,10 @@ def test_person_profile_only_self_or_admin_can_change(tmp_path):
     )
 
 
-def test_whisper_writes_never_reach_another_conversation(tmp_path):
+def test_whisper_writes_never_reach_another_bot(tmp_path):
     plugin = make_plugin(tmp_path)
     alice = FakeEvent("Bot-A", "123", umo="Bot-A:FriendMessage:123")
-    bob = FakeEvent("Bot-A", "456", umo="Bot-A:FriendMessage:456")
+    bob = FakeEvent("Bot-B", "456", umo="Bot-B:FriendMessage:456")
 
     receipt = run(
         plugin.memory_write(alice, "whisper", "secret.md", "note", "秘密", "只给爱丽丝")
@@ -377,7 +377,7 @@ def test_whisper_writes_never_reach_another_conversation(tmp_path):
     assert "已写入 whisper/secret.md" in receipt
     assert run(whisper(plugin, alice).read("secret.md")) is not None
 
-    # 别人的私聊：同一文件名既读不到，也改不了、删不了
+    # 另一台机器人：同一文件名既读不到，也改不了、删不了
     assert "不存在" in run(plugin.memory_read(bob, "whisper", "secret.md"))
     assert "文件不存在" in run(
         plugin.memory_edit(bob, "whisper", "secret.md", "append", "", "偷看")
@@ -680,7 +680,7 @@ def test_forgotten_whisper_profile_restored_on_next_private_message(tmp_path):
     plugin = make_plugin(tmp_path, enable_forgetting=True, forget_after_days=1)
     event = FakeEvent("Bot-A", "123", umo="Bot-A:FriendMessage:123")
     whisper = plugin._store.whisper_scope(
-        pkg_memstore.safe_key(event.unified_msg_origin)
+        event.get_platform_id()
     )
     old = time.time() - 10 * 86400
     run(

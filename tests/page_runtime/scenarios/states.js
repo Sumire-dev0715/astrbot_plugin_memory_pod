@@ -18,7 +18,7 @@ const { boot, assert, until, sleep, section, summary } = require("../harness.js"
   assert(/还没有小本本/.test(text($(".pane-list"))), "小本本空状态: " + text($(".pane-list")).slice(0, 80));
   click(find(".nav-item", "悄悄话"));
   await sleep(60);
-  assert(/还没有对话/.test(text($(".pane-list"))), "悄悄话空状态");
+  assert(find(".row-conv", "Bot-A"), "未写入时也可选择机器人分类");
   click(find(".nav-item", "上下文"));
   await sleep(60);
   assert(/还没有对话/.test(text($(".pane-list"))), "上下文空状态");

@@ -59,8 +59,8 @@ def test_private_opening_pins_only_exact_sender_notebook_profile(tmp_path):
     assert whisper.usage_of("user-123.md").uses == 0
 
 
-def test_opening_never_accesses_whisper_even_for_unknown_grant(tmp_path, monkeypatch):
-    plugin = make_plugin(tmp_path, whisper_default="none")
+def test_opening_does_not_inject_whisper_index(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
     _, notebook = seed(plugin)
     event = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:FriendMessage:other-target")
     whisper = plugin._whisper_scope(event.unified_msg_origin)
@@ -81,7 +81,7 @@ def test_opening_never_accesses_whisper_even_for_unknown_grant(tmp_path, monkeyp
     monkeypatch.setattr(plugin, "_whisper_scope", forbidden)
     rt = main.RuntimeSession()
     opening = run(plugin._index_block(rt, event, record_usage=True))
-    assert "状态：无" in opening and "### notebook/user-123.md" in opening
+    assert "状态：" not in opening and "### notebook/user-123.md" in opening
     assert "私密日记" not in opening and "journal-2026-11-27.md" not in opening
     assert reads == ["MEMORY.md", "user-123.md"]
     assert run(plugin._index_block(rt, event, record_usage=True)) == opening
@@ -96,7 +96,7 @@ def test_first_notebook_profile_write_refreshes_matching_sender_snapshot(tmp_pat
     targets = [alice, bob, other_bot]
     runtimes = [run(plugin._runtime(event.unified_msg_origin)) for event in targets]
     for runtime, event in zip(runtimes, targets):
-        assert "user-123.md" not in run(plugin._index_block(runtime, event))
+        assert "user-123.md" not in (run(plugin._index_block(runtime, event)) or "")
     receipt = run(plugin.memory_write(alice, "notebook", "user-123.md", "person",
                                       "主档案", "本人合成档案正文"))
     assert "已写入 notebook/user-123.md" in receipt
@@ -110,7 +110,7 @@ def test_group_opening_never_contains_anyones_whisper(tmp_path):
     private = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:FriendMessage:123")
     private_store = plugin._store.whisper_scope(memstore_key(private))
     run(private_store.write("user-123.md", person_file("123", "私密：健康情况")))
-    run(private_store.write("secret.md", thing("secret", body="只属于私聊的秘密")))
+    run(private_store.write("secret.md", thing("secret", description="秘密", body="只属于私聊的秘密")))
 
     group = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:GroupMessage:900")
     group_store = plugin._store.whisper_scope(memstore_key(group))
@@ -127,12 +127,12 @@ def test_group_opening_never_contains_anyones_whisper(tmp_path):
     assert "group-secret.md" not in opening
 
 
-def test_group_recall_never_pulls_private_whisper(tmp_path):
+def test_group_can_recall_private_whisper(tmp_path):
     plugin = make_plugin(tmp_path)
     seed(plugin)
     private = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:FriendMessage:123")
     private_store = plugin._store.whisper_scope(memstore_key(private))
-    run(private_store.write("secret.md", thing("secret", body="只属于私聊的秘密")))
+    run(private_store.write("secret.md", thing("secret", description="秘密", body="只属于私聊的秘密")))
 
     group = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:GroupMessage:900")
     group_store = plugin._store.whisper_scope(memstore_key(group))
@@ -140,7 +140,7 @@ def test_group_recall_never_pulls_private_whisper(tmp_path):
     rt = main.RuntimeSession()
     run(plugin._index_block(rt, group))
     block = run(plugin._recall_message(group, group.unified_msg_origin, "秘密", rt))
-    assert block is None or "只属于私聊的秘密" not in block
+    assert block and "只属于私聊的秘密" in block
 
 
 def test_recall_forces_sender_notebook_profile_in_group(tmp_path):
@@ -169,23 +169,20 @@ def test_private_whisper_profile_is_available_through_recall(tmp_path):
     assert block and "私密档案内容" in block
 
 
-def test_tool_search_and_read_cannot_reach_other_conversations_whisper(tmp_path):
+def test_tool_search_and_read_share_whisper_on_same_bot(tmp_path):
     plugin = make_plugin(tmp_path)
     alice = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:FriendMessage:123")
     bob = FakeEvent("Bot-A", sender_id="456", umo="Bot-A:FriendMessage:456")
     alice_store = plugin._store.whisper_scope(memstore_key(alice))
     run(alice_store.write("secret.md", thing("secret", body="只属于爱丽丝的秘密")))
 
-    # 另一个人在自己的私聊里搜不到
-    result = run(plugin.memory_search(bob, "爱丽丝的秘密", "whisper", "all", file="secret"))
-    assert "secret.md" not in result and "只属于爱丽丝的秘密" not in result
-
-    # 群聊里也搜不到、读不到
     group = FakeEvent("Bot-A", sender_id="123", umo="Bot-A:GroupMessage:900")
-    result = run(plugin.memory_search(group, "爱丽丝的秘密", "all", "any", file="secret"))
-    assert "secret.md" not in result
-    result = run(plugin.memory_read(group, "whisper", "secret.md"))
-    assert "只属于爱丽丝的秘密" not in result
+    for event in (bob, group):
+        result = run(plugin.memory_search(event, "爱丽丝的秘密", "whisper", "all", file="secret"))
+        assert "secret.md" in result
+        assert "只属于爱丽丝的秘密" in run(plugin.memory_read(event, "whisper", "secret.md"))
+    other = FakeEvent("Bot-B", sender_id="123")
+    assert "secret.md" not in run(plugin.memory_search(other, "秘密", "whisper"))
 
     # 本人私聊里能读
     result = run(plugin.memory_read(alice, "whisper", "secret.md"))
@@ -195,7 +192,7 @@ def test_tool_search_and_read_cannot_reach_other_conversations_whisper(tmp_path)
 def memstore_key(event):
     from support import pkg_memstore
 
-    return pkg_memstore.safe_key(event.unified_msg_origin)
+    return pkg_memstore.safe_key(event.get_platform_id())
 
 
 def test_request_injects_guidance_opening_and_recall_as_temp_parts(tmp_path):
@@ -262,7 +259,7 @@ def test_handoff_review_uses_target_memory_without_chat_side_effects(tmp_path, m
     umo = event.unified_msg_origin
     whisper = plugin._whisper_scope(umo)
     run(whisper.write("target.md", thing("target", body="交接关键词的目标记忆")))
-    other = plugin._whisper_scope("Bot-A:FriendMessage:456")
+    other = plugin._whisper_scope("Bot-B:FriendMessage:456")
     run(other.write("source.md", thing("source", body="交接关键词的来源记忆")))
     target_rt = run(plugin._runtime(umo))
     target_rt.cid = "ordinary"

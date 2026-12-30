@@ -23,7 +23,7 @@
     provider.py      —— 模型提供商调用、AstrBot 配置与上下文窗口
     status.py        —— /mb_status 状态文本与只读上下文估算
     writer.py        —— 写入层：三层作用域的强制规则、操作校验与落盘
-    whisper_state.py —— 悄悄话按人授权：开 / 只读 / 无与一次性迁移
+    whisper_upgrade.py —— 把旧悄悄话按机器人归并
 """
 
 # 插件日志前缀：main.py 与 core.tools_* 共用，日志里要能认出是本插件

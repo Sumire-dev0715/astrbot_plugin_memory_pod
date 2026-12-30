@@ -596,7 +596,17 @@ class MemoryTransfer:
             if not dry_run and mode == MODE_MOVE:
                 await self._drop_if_empty(src_store)
             items.append(report)
-        # 悄悄话按会话逐个换 UMO
+        # 2.7.1 起的机器人分类与旧会话存档都要保留。
+        src_whisper = ScopeRef(SCOPE_WHISPER, safe_key(src_platform))
+        dst_whisper = ScopeRef(SCOPE_WHISPER, safe_key(dst_platform))
+        whisper = self.scope_store(src_whisper)
+        if src_whisper != dst_whisper and await asyncio.to_thread(_has_memories, whisper):
+            items.append(await self.transfer(
+                src_whisper, dst_whisper, mode=mode, policy=policy, dry_run=dry_run
+            ))
+            if not dry_run and mode == MODE_MOVE:
+                await self._drop_if_empty(whisper)
+        # 旧悄悄话按会话逐个换 UMO
         sessions = await asyncio.to_thread(self.platform_sessions, src_platform)
         for key, umo, record in sessions:
             src = ScopeRef(SCOPE_WHISPER, key)

@@ -201,8 +201,7 @@ def test_now_block_is_injected_at_recall_position_not_opening(tmp_path):
     assert "不要转述" in now_parts[0]["text"]
 
     index_parts = temp_parts(req, "<memory_pod_index>")
-    assert index_parts
-    assert "今天很开心" not in index_parts[0]["text"]
+    assert not index_parts  # 没有记忆时不注入空的授权状态块
     # 心情变化不碰开头块快照
     assert run(plugin._index_block(rt, event)) == before
 

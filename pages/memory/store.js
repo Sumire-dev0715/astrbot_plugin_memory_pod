@@ -82,6 +82,7 @@
     if (!s) {
       return "";
     }
+    if (s.category) return t("whisperTitle", { name: s.platform });
     return s.remark || s.name || (s.target ? kindLabel(s.kind) + " " + s.target : s.key);
   }
 
@@ -90,6 +91,7 @@
     if (!s) {
       return "";
     }
+    if (s.category) return t("whisperSub");
     const bits = [];
     if (s.remark && s.name) {
       bits.push(s.name);
@@ -108,25 +110,12 @@
    * 名字一样分不清，所以带上平台的机器人名。
    */
   function whisperLabel(s, fallbackKey) {
+    if (s && s.category) return sessionTitle(s);
     const name = sessionTitle(s) || fallbackKey || "";
     const bot = s && s.platform ? s.platform : "";
     return bot
       ? t("whisperTitleBot", { name: name, bot: bot })
       : t("whisperTitle", { name: name });
-  }
-
-  /**
-   * 悄悄话授权状态的中文名（PLAN 3.13.3）：开 / 只读 / 无。
-   * 群聊没有授权状态，调用方不要拿它显示群聊。
-   */
-  const WHISPER_STATE_KEYS = {
-    on: "whisperStateOn",
-    readonly: "whisperStateReadonly",
-    none: "whisperStateNone",
-  };
-
-  function whisperStateLabel(state) {
-    return t(WHISPER_STATE_KEYS[state] || "whisperStateNone");
   }
 
   /** 作用域的完整名称，如"小本本 · Bot-A" */
@@ -367,7 +356,6 @@
     sessionSub: sessionSub,
     scopeLabel: scopeLabel,
     whisperLabel: whisperLabel,
-    whisperStateLabel: whisperStateLabel,
     describeLabel: describeLabel,
     scopesWithFiles: scopesWithFiles,
     allScopes: allScopes,

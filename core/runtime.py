@@ -92,16 +92,10 @@ def invalidate_scope(
 ) -> None:
     """管理页改动记忆后作废相应的开头块快照。
 
-    留言板与小本本对所有会话可见，作废全部快照；悄悄话只作废对应会话。
-    属于其他会话的悄悄话不对应任何运行时，也就不需要作废。
+    悄悄话按机器人召回，开头块不再含会话授权状态或悄悄话索引。
     """
     if scope in (memstore.SCOPE_BOARD, memstore.SCOPE_NOTEBOOK):
         invalidate_index_cache(plugin, None)
-        return
-    if scope == memstore.SCOPE_WHISPER and key:
-        found = runtime_for_key(plugin, key)
-        if found is not None:
-            invalidate_index_cache(plugin, found[0])
 
 
 def stats_path_for_key(plugin: "MemoryPodPlugin", key: str) -> Path:
@@ -218,7 +212,7 @@ def maybe_forget(
         return
     umo = str(event.unified_msg_origin)
     # (作用域, 会话目录名, store)；留言板与小本本对所有会话可见，
-    # 遗忘后作废全部开头块；悄悄话只作废这一段对话。
+    # 遗忘后作废全部开头块；悄悄话每轮直接读取，不缓存。
     targets: list[tuple[str, str, memstore.ScopeStore]] = [
         (
             memstore.SCOPE_WHISPER,

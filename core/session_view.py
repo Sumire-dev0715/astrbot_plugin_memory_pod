@@ -6,7 +6,7 @@
 模型新写的记忆只落盘、不刷新快照——需要时由每轮的相关记忆召回带上全文。
 
 以前「什么时候重建快照」的判断散在 main.py 的两处（请求钩子里的对话
-切换 / 历史变化，以及 ``_index_block`` 里的跨天 / 身份 / 授权变化），
+切换 / 历史变化，以及 ``_index_block`` 里的跨天 / 身份变化），
 互相之间有隐含依赖。现在收拢到纯函数 ``snapshot_stale``：每个条件
 一个具名常量与注释，调用方只负责把「当前值」传进来。
 
@@ -31,7 +31,6 @@ STALE_NEVER_BUILT = "never-built"
 STALE_DAY_CHANGED = "day-changed"
 STALE_JOURNAL_DAY_CHANGED = "journal-day-changed"
 STALE_PIN_KEY_CHANGED = "pin-key-changed"
-STALE_GRANT_CHANGED = "grant-changed"
 STALE_HISTORY_CHANGED = "history-changed"
 
 
@@ -63,7 +62,6 @@ class RuntimeSession:
     index_journal_day: date | None = None
     # 私聊人物档案的快照签名（(pin, 平台, 发送者)）；身份变了就重建
     index_pin_key: tuple = ()
-    index_whisper_grant: str = ""
     # 开头块里已钉住的人物档案：ref -> 注入时的内容摘要（检测快照后的修改）
     index_pinned: dict[str, str] = field(default_factory=dict)
     # 开头块索引里实际出现过的文件引用；指针行据此决定是否附描述
@@ -96,7 +94,6 @@ class RuntimeSession:
         self.index_day = None
         self.index_journal_day = None
         self.index_pin_key = ()
-        self.index_whisper_grant = ""
         self.index_pinned = {}
         self.index_refs = set()
         self.index_seen = {}
@@ -148,12 +145,10 @@ def stale_reasons(
     tz: tzinfo | None = None,
     day_start_hour: int = journal.DEFAULT_DAY_START_HOUR,
     pin_key: tuple | None = None,
-    whisper_grant: str | None = None,
 ) -> tuple[str, ...]:
     """快照需要重建的全部原因；空元组表示可以逐字复用旧快照。
 
-    参数都是「当前值」：now 决定日历日与日记日；pin_key 与 whisper_grant
-    来自当前事件与授权状态；history_fingerprint 来自本轮请求的历史开头。
+    参数 pin_key 来自当前事件；history_fingerprint 来自本轮请求的历史开头。
     后三项传 None 表示调用方不掌握这一项（例如直接调用 _index_block 时
     没有历史），对应条件不参与判断。
     """
@@ -175,9 +170,6 @@ def stale_reasons(
         # 私聊人物档案按发送者钉在开头块：换了人、或档案从无到有时，
         # 开头块的内容与使用统计都要跟着换
         reasons.append(STALE_PIN_KEY_CHANGED)
-    if whisper_grant is not None and session.index_whisper_grant != whisper_grant:
-        # 悄悄话授权状态写在开头块：授权变了，提示文字要跟着变
-        reasons.append(STALE_GRANT_CHANGED)
     if history_fingerprint is not None and history_head_changed(
         session, history_fingerprint
     ):
@@ -195,12 +187,11 @@ def snapshot_stale(
     tz: tzinfo | None = None,
     day_start_hour: int = journal.DEFAULT_DAY_START_HOUR,
     pin_key: tuple | None = None,
-    whisper_grant: str | None = None,
 ) -> bool:
     """开头块快照是否已过期；True 表示下一轮要重建。
 
     条件与原因见 ``stale_reasons``。只要有一条成立就不再逐字复用旧
-    快照：宁可多重建一次，也不能把过期的告示、日记清单、授权提示或
+    快照：宁可多重建一次，也不能把过期的告示、日记清单或
     被截断前的历史锚点留在开头块里。
     """
     return bool(
@@ -211,6 +202,5 @@ def snapshot_stale(
             tz=tz,
             day_start_hour=day_start_hour,
             pin_key=pin_key,
-            whisper_grant=whisper_grant,
         )
     )

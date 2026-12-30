@@ -16,7 +16,6 @@ DAY_START_HOUR = 5
 # 2026-11-30 12:00 UTC，日历日与日记日都在这一天内
 NOON = datetime(2026, 11, 30, 12, 0, tzinfo=TZ).timestamp()
 PIN_KEY = ("pin", "Bot-A", "123")
-WHISPER_GRANT = "on"
 HISTORY_HEAD = "head-v1"
 
 
@@ -28,7 +27,6 @@ def fresh_session(now: float = NOON) -> session_view.RuntimeSession:
     session.index_day = expiry.local_date(now, TZ)
     session.index_journal_day = journal.journal_day(now, DAY_START_HOUR, TZ)
     session.index_pin_key = PIN_KEY
-    session.index_whisper_grant = WHISPER_GRANT
     session.history_head = HISTORY_HEAD
     return session
 
@@ -39,7 +37,6 @@ def reasons(
     now: float = NOON,
     history: str | None = HISTORY_HEAD,
     pin_key: tuple | None = PIN_KEY,
-    grant: str | None = WHISPER_GRANT,
 ) -> tuple[str, ...]:
     return session_view.stale_reasons(
         session,
@@ -48,7 +45,6 @@ def reasons(
         tz=TZ,
         day_start_hour=DAY_START_HOUR,
         pin_key=pin_key,
-        whisper_grant=grant,
     )
 
 
@@ -58,7 +54,6 @@ def stale(
     now: float = NOON,
     history: str | None = HISTORY_HEAD,
     pin_key: tuple | None = PIN_KEY,
-    grant: str | None = WHISPER_GRANT,
 ) -> bool:
     return session_view.snapshot_stale(
         session,
@@ -67,7 +62,6 @@ def stale(
         tz=TZ,
         day_start_hour=DAY_START_HOUR,
         pin_key=pin_key,
-        whisper_grant=grant,
     )
 
 
@@ -128,19 +122,6 @@ def test_pin_key_change_is_stale():
     assert reasons(session, pin_key=other) == (session_view.STALE_PIN_KEY_CHANGED,)
     assert stale(session, pin_key=other) is True
     assert stale(session, pin_key=PIN_KEY) is False
-
-
-def test_whisper_grant_change_is_stale():
-    """悄悄话授权状态写在开头块，授权变了提示文字要跟着变。"""
-    session = fresh_session()
-    assert reasons(session, grant="readonly") == (
-        session_view.STALE_GRANT_CHANGED,
-    )
-    assert stale(session, grant="readonly") is True
-    assert stale(session, grant=WHISPER_GRANT) is False
-
-
-# ------------------------------------------------------------ 历史开头
 
 
 def test_history_head_change_is_stale():

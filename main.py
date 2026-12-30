@@ -55,7 +55,7 @@ from .core import (
     tidy,
     tools_read,
     tools_write,
-    whisper_state,
+    whisper_upgrade,
 )
 from .core.session_view import RuntimeSession
 from .web_api import MemoryDashboard
@@ -105,11 +105,6 @@ class MemoryPodPlugin(Star):
         self._state_dir = data_dir / "state"
         self.shared = shared_context.SharedContext(self._state_dir)
         self._registry = registry.SessionRegistry(data_dir / "sessions.json")
-        # 悄悄话按人授权（PLAN 3.13.3）：状态存在 state/ 下，默认「无」；
-        # 加载时把加载前已有悄悄话数据的私聊对象一次性迁移为「只读」
-        self._whisper_grants = whisper_state.WhisperGrants(
-            self._state_dir / whisper_state.FILENAME
-        )
         # 心情与近况（PLAN 3.13.4）：同一个机器人的所有私聊共用一份，
         # 和开头块分开存，改心情不会让开头块的提示词缓存失效
         self._now = now_state.NowState(self._state_dir / now_state.FILENAME)
@@ -125,16 +120,6 @@ class MemoryPodPlugin(Star):
         self._journal_reminder_hour = self._journal_hour(
             "journal_reminder_hour", journal.DEFAULT_REMINDER_HOUR
         )
-        try:
-            migrated = self._whisper_grants.migrate(self._whisper_grant_seeds())
-        except OSError as exc:
-            logger.warning(LOG_PREFIX + f"悄悄话授权迁移失败：{exc}")
-        else:
-            if migrated:
-                logger.info(
-                    LOG_PREFIX
-                    + f"悄悄话授权迁移：{migrated} 个已有悄悄话的私聊对象记为只读"
-                )
         self._sessions: OrderedDict[str, RuntimeSession] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
         # 作用域目录 -> 上次遗忘扫描时间
@@ -155,6 +140,10 @@ class MemoryPodPlugin(Star):
         self.dashboard.register()
 
         logger.info(LOG_PREFIX + f"已加载：数据目录 {data_dir}")
+
+    async def initialize(self):
+        """升级时保留旧会话目录，把能确认归属的记忆复制到对应机器人。"""
+        await whisper_upgrade.migrate(self)
 
     @staticmethod
     def _resolve_data_dir() -> Path:
@@ -307,7 +296,7 @@ class MemoryPodPlugin(Star):
             speaker=info.sender_id,
             name=display,
             ts=time.time(),
-            session=origin.session_hash(shared_context.source(event).unified_msg_origin),
+            session=origin.session_hash(info.umo),
         )
 
     async def _audit_context(self, event: AstrMessageEvent) -> history.AuditContext:
@@ -321,10 +310,11 @@ class MemoryPodPlugin(Star):
         umo = str(getattr(event, "unified_msg_origin", "") or "")
         msg_obj = getattr(event, "message_obj", None)
         group = ""
+        source = shared_context.source(event)
         if getattr(msg_obj, "group_id", ""):
-            group = self._session_label(event)
+            group = self._session_label(source)
             if not group:
-                getter = getattr(event, "get_group", None)
+                getter = getattr(source, "get_group", None)
                 if callable(getter):
                     try:
                         info = await provider.maybe_await(getter())
@@ -334,7 +324,7 @@ class MemoryPodPlugin(Star):
                     except Exception:  # noqa: BLE001 - 群名只是审计附注
                         group = ""
         return history.AuditContext(
-            session=getattr(shared_context.source(event), "unified_msg_origin", umo),
+            session=getattr(source, "unified_msg_origin", umo),
             group=group, admin=self._is_admin_event(event)
         )
 
@@ -342,7 +332,7 @@ class MemoryPodPlugin(Star):
     def _session_label(event: AstrMessageEvent) -> str:
         """会话的可读名称：群聊取平台提供的群名，私聊取对方昵称。"""
         if isinstance(event, shared_context.MemoryEvent):
-            return "共享私聊"
+            return "共享对话"
         return identity.session_label(event)
 
     @staticmethod
@@ -436,45 +426,8 @@ class MemoryPodPlugin(Star):
         return self._store.notebook_scope(identity.platform_key(event))
 
     def _whisper_scope(self, umo: str) -> memstore.ScopeStore:
-        """当前这段对话的悄悄话；目录名是会话目录名（safe_key(UMO)）。"""
-        return self._store.whisper_scope(memstore.safe_key(umo))
-
-    def _whisper_grant_seeds(self) -> list[tuple[str, str]]:
-        """已有悄悄话数据的私聊对象 (平台 ID, 对方 ID)，供一次性迁移使用。
-
-        只认私聊：群聊的悄悄话不参与授权。登记记录里的平台与对方 ID 最
-        可信；没有登记记录的旧目录按目录名还原，并用当前配置里的平台 ID
-        核对哈希（平台名里的非 ASCII 字符在目录名里被替换过）。还原不出
-        来的旧目录跳过并记日志，绝不拿猜出来的平台写授权。
-        """
-        records = self._registry.all()
-        candidates = self._configured_platform_ids()
-        seeds: list[tuple[str, str]] = []
-        seen: set[tuple[str, str]] = set()
-        for key in self._store.whisper_keys():
-            store = self._store.whisper_scope_by_key(key)
-            if store is None:
-                continue
-            if not store.list_files() and not store.forgotten_files():
-                continue
-            record = records.get(key)
-            platform, kind, target = registry.resolve_private_key(key, candidates)
-            if record is not None:
-                platform = record.platform or platform
-                if record.kind != registry.KIND_OTHER:
-                    kind = record.kind
-                target = record.target or target
-            if kind != registry.KIND_PRIVATE or not platform or not target:
-                logger.warning(
-                    LOG_PREFIX
-                    + f"悄悄话授权迁移：无法识别旧目录 {key} 的平台或对方，跳过"
-                )
-                continue
-            pair = (platform, target)
-            if pair not in seen:
-                seen.add(pair)
-                seeds.append(pair)
-        return seeds
+        """同一机器人只有一个悄悄话分类，和会话是否共享无关。"""
+        return self._store.whisper_scope(identity.platform_of(umo))
 
     def _configured_platform_ids(self) -> list[str]:
         """可用的机器人平台 ID：已加载的适配器 + AstrBot 配置里的 platform 段。
@@ -495,48 +448,6 @@ class MemoryPodPlugin(Star):
                 ids.append(platform_id)
         return ids
 
-    def _whisper_grant_state(
-        self, event: AstrMessageEvent, *, migrate_legacy: bool = True
-    ) -> str:
-        """当前私聊对象的悄悄话状态；群聊返回空串（群聊不受授权限制）。
-
-        身份取事件 UMO 里的「平台 + 对方 ID」：QQ 私聊的对方 ID 就是 QQ 号。
-        管理页、迁移与工具都按同一个键，避免 webchat 这类「会话 ID 不等于
-        发送者 ID」的平台上两边对不上。只有群聊返回空串；OtherMessage 或
-        格式认不出的会话不能当成群聊放行，按「无」处理：宁可拒绝写入，
-        也不能在身份不明时把私密内容写进某段悄悄话。
-        """
-        umo = str(getattr(event, "unified_msg_origin", "") or "")
-        info = identity.parse_event_identity(event)
-        platform = identity.platform_of(umo)
-        target = info.session_target
-        if info.is_group:
-            return ""
-        if not info.is_private:
-            return whisper_state.STATE_NONE
-        if isinstance(event, shared_context.MemoryEvent):
-            return whisper_state.STATE_ON
-        state = self._whisper_grants.state(platform, target)
-        if (
-            not migrate_legacy
-            or state != whisper_state.STATE_NONE
-            or self._whisper_grants.has_entry(platform, target)
-        ):
-            return state
-        # 旧目录在加载时可能还原不出身份（平台或对方含非 ASCII 字符），
-        # 第一次收到消息时补一次迁移：有悄悄话内容就记为只读并落盘。
-        # 没登记过、又没有内容的私聊保持「无」。
-        store = self._whisper_scope(umo)
-        if not store.list_files() and not store.forgotten_files():
-            return whisper_state.STATE_NONE
-        try:
-            self._whisper_grants.set_state(
-                platform, target, whisper_state.STATE_READONLY
-            )
-        except OSError as exc:
-            logger.warning(LOG_PREFIX + f"悄悄话授权补记失败：{exc}")
-        return whisper_state.STATE_READONLY
-
     def _scope_for(
         self, event: AstrMessageEvent, scope: str
     ) -> memstore.ScopeStore | None:
@@ -555,8 +466,7 @@ class MemoryPodPlugin(Star):
     ) -> tuple[memstore.ScopeStore | None, str, str]:
         """记忆工具的作用域解析：返回 (作用域, 归一化名称, 拒绝原因)。
 
-        悄悄话只解析到当前事件所在的这段对话，工具参数里没有会话键可填。
-        授权状态限制写入和恢复，显式读取与搜索共用这里的可见范围。
+        小本本与悄悄话都按机器人解析，工具参数不能指定其他机器人。
         """
         scope = (scope or "").strip().lower()
         store = self._scope_for(event, scope)
@@ -568,7 +478,7 @@ class MemoryPodPlugin(Star):
 
     @filter.on_waiting_llm_request(priority=-100)
     async def share_text_message(self, event: AstrMessageEvent):
-        """只接管已进入默认模型流程的 QQ 文字私聊。"""
+        """只接管已进入默认模型流程的 QQ 文字消息。"""
         await self.shared.handle(self, event)
 
     @filter.on_llm_request()

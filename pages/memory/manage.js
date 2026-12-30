@@ -1485,20 +1485,28 @@
     const list = h("div", { class: "stack" });
     let busy = false;
 
-    async function change(item, restart) {
+    async function change(item, action) {
       if (busy) return;
       busy = true;
       try {
-        if (restart || !item.enabled) {
+        const restart = action === "restart";
+        const edit = action === "groups";
+        const groups = (item.groups || []).join(", ");
+        const field = h("input", { class: "input", value: groups, "aria-label": t("sharedGroups") });
+        if (restart || edit || !item.enabled) {
+          const label = edit ? t("sharedGroups") : restart ? t("sharedRestart") : t("sharedEnable");
           const ok = await ui.confirm({
-            title: (restart ? t("sharedRestart") : t("sharedEnable")) + " · " + item.platform,
+            title: label + " · " + item.platform,
             message: restart ? t("sharedRestartHint") : t("sharedWarning"),
-            confirmLabel: restart ? t("sharedRestart") : t("sharedEnable"),
+            detail: edit ? labeled(t("sharedGroups"), field, t("sharedGroupHint")) : null,
+            confirmLabel: edit ? t("sharedSave") : label,
             danger: true,
           });
           if (!ok) return;
         }
-        const payload = restart ? { action: "restart" } : { enabled: !item.enabled };
+        let payload = { enabled: !item.enabled };
+        if (restart) payload = { action: "restart" };
+        if (edit) payload = { enabled: true, groups: field.value.split(/[\s,\uFF0C]+/).filter(Boolean) };
         const data = await ui.apiPost("shared/context", Object.assign({ platform: item.platform }, payload));
         S.ov.sharedContexts = data.sharedContexts;
         paint(data.sharedContexts);
@@ -1513,13 +1521,15 @@
     function paint(rows) {
       ui.replace(list, h("p", { class: "muted" }, t("sharedHint")), rows.map(function (item) {
         return h("div", { class: "item-row" },
-          h("div", { class: "item-main" }, h("strong", {}, item.platform)),
+          h("div", { class: "item-main" }, h("strong", {}, item.platform),
+            h("div", { class: "item-meta" }, (item.groups || []).length ? t("sharedGroups") + " · " + item.groups.join(", ") : t("sharedNoGroups"))),
           h("div", { class: "item-actions" },
-            item.enabled ? h("button", { type: "button", class: "btn btn-sm", onclick: function () { return change(item, true); } }, t("sharedRestart")) : null,
+            item.enabled ? h("button", { type: "button", class: "btn btn-sm", onclick: function () { return change(item, "groups"); } }, t("sharedGroups")) : null,
+            item.enabled ? h("button", { type: "button", class: "btn btn-sm", onclick: function () { return change(item, "restart"); } }, t("sharedRestart")) : null,
             h("button", {
               type: "button", class: "btn btn-sm" + (item.enabled ? " btn-primary" : ""),
               "data-fk": "shared:" + item.platform,
-              onclick: function () { return change(item, false); },
+              onclick: function () { return change(item, "toggle"); },
             }, item.enabled ? t("sharedDisable") : t("sharedEnable"))
           )
         );
@@ -2024,20 +2034,13 @@
     const dst = h(
       "select",
       { class: "input" },
-      // 悄悄话只能移到状态为「开」的对象（PLAN 3.13.3）；群聊悄悄话没有
-      // 授权状态，照旧列出。后端还会再拦一次，这里只是不把不能选的目标摆出来。
       store.allScopes()
         .filter(function (item) {
-          if (item.ref.scope !== "whisper") {
-            return true;
-          }
           const info = store.whisperByKey(item.ref.key);
-          return !info || !info.whisperState || info.whisperState === "on";
+          return item.ref.scope !== "whisper" || (info && info.category);
         })
         .map(function (item) {
-          const info = item.ref.scope === "whisper" ? store.whisperByKey(item.ref.key) : null;
-          const state = info && info.whisperState ? " · " + store.whisperStateLabel(info.whisperState) : "";
-          return h("option", { value: store.sid(item.ref) }, item.label + state);
+          return h("option", { value: store.sid(item.ref) }, item.label);
         }),
       h("option", { value: "@umo" }, t("targetNewSession")),
       h("option", { value: "@platform" }, t("targetPlatformNotebook"))
@@ -2077,7 +2080,7 @@
       const from = store.parseSid(src.value);
       let to;
       if (dst.value === "@umo") {
-        to = { scope: "whisper", umo: extra.value.trim() };
+        to = { scope: "whisper", platform: extra.value.trim() };
       } else if (dst.value === "@platform") {
         to = { scope: "notebook", platform: extra.value.trim() };
       } else {
@@ -2285,130 +2288,8 @@
     return { el: root };
   }
 
-  // ------------------------------------------------------------ 管理：悄悄话授权
-
-  /** 悄悄话按人授权（PLAN 3.13.3）：列出所有私聊对象，逐个打开、关闭。 */
-  function WhisperAuthSection() {
-    const root = h("div", { class: "detail" });
-    const head = M.detailHead({
-      view: "manage",
-      title: t("manageWhisperAuth"),
-      desc: t("manageWhisperAuthHint"),
-    });
-    root.setAttribute("aria-labelledby", head.id);
-    // 总览没读到：显示加载中或错误，不能把空列表当成"没有私聊对象"
-    const gate = M.overviewGate();
-    if (gate) {
-      ui.replace(root, head.el, gate);
-      return { el: root };
-    }
-    let busy = false;
-
-    function privateChats() {
-      return ((S.ov && S.ov.whispers) || [])
-        .filter(function (item) { return item.kind === "private" && !item.shared; })
-        .sort(function (a, b) {
-          return (b.lastActive || b.updatedAt || 0) - (a.lastActive || a.updatedAt || 0) || a.key.localeCompare(b.key);
-        });
-    }
-
-    async function toggle(item, button) {
-      if (busy) {
-        return;
-      }
-      busy = true;
-      const opening = item.whisperState !== "on";
-      button.setAttribute("aria-disabled", "true");
-      try {
-        const res = await ui.apiPost("whisper/grant", {
-          key: item.key,
-          state: opening ? "on" : "off",
-        });
-        const fallback = opening
-          ? t("whisperAuthOpened")
-          : item.fileCount > 0
-            ? t("whisperAuthClosedReadonly")
-            : t("whisperAuthClosedNone");
-        ui.toast(ui.resultMessage(res, fallback), "info");
-        // 状态一改，开头块下一轮就刷新；页面上的标签与移动目标也跟着更新
-        await store.loadOverview(true);
-        paint();
-      } catch (err) {
-        ui.toast(err.message, "error");
-      } finally {
-        busy = false;
-        if (button.isConnected) {
-          button.removeAttribute("aria-disabled");
-        }
-      }
-    }
-
-    function itemRow(item) {
-      const state = item.whisperState || "none";
-      const on = state === "on";
-      const button = h(
-        "button",
-        {
-          type: "button",
-          class: "btn btn-sm" + (on ? "" : " btn-primary"),
-          "data-fk": "whisper-grant:" + item.key,
-          onclick: function (event) { return toggle(item, event.currentTarget); },
-        },
-        on ? t("whisperAuthClose") : t("whisperAuthOpen")
-      );
-      return h(
-        "div",
-        { class: "item", role: "listitem" },
-        h(
-          "div",
-          { class: "item-row" },
-          h(
-            "div",
-            { class: "item-main" },
-            h("div", { class: "item-title" }, store.sessionTitle(item)),
-            h("div", { class: "item-meta" }, store.sessionSub(item) || t("whisperSub"))
-          ),
-          h(
-            "div",
-            { class: "item-actions" },
-            h(
-              "span",
-              { class: "tag " + (on ? "tag-ok" : "tag-muted") },
-              store.whisperStateLabel(state)
-            ),
-            button
-          )
-        )
-      );
-    }
-
-    function paint() {
-      const items = privateChats();
-      const body = items.length
-        ? h("div", { class: "rows", role: "list" }, items.map(itemRow))
-        : ui.emptyState({
-            icon: "lock",
-            title: t("whisperAuthEmptyTitle"),
-            hint: t("whisperAuthEmptyHint"),
-            compact: true,
-          });
-      ui.replace(
-        root,
-        head.el,
-        ui.notice("info", t("whisperAuthRule")),
-        card(t("manageWhisperAuth"), body)
-      );
-    }
-
-    paint();
-    return { el: root };
-  }
-
-  // ------------------------------------------------------------ 管理：列表与详情
-
   const SECTIONS = [
     ["overview", "manageOverview", "manageOverviewHint", "manage"],
-    ["whisperAuth", "manageWhisperAuth", "manageWhisperAuthHint", "lock"],
     ["tidy", "manageTidy", "manageTidyHint", "sparkles"],
     ["maint", "manageMaint", "manageMaintHint", "trash"],
     ["transfer", "migrate", "migrateHint", "transfer"],
@@ -2448,9 +2329,6 @@
     const back = function () { MP.app.openManage(m.section, m.section === "tidy" ? { tidySid: "" } : { maintSid: "" }); };
     // 总览没读到（加载中、失败）时这些组件显示的是占位；总览到了以后 id 变了，组件重建
     const ready = M.overviewState();
-    if (m.section === "whisperAuth") {
-      return { id: "manage|whisperAuth|" + S.paneVersion + "|" + ready, create: WhisperAuthSection };
-    }
     if (m.section === "tidy") {
       if (m.tidySid === "all") {
         return { id: "manage|tidy|all|" + S.paneVersion + "|" + ready, create: function () { return TidyAllPanel({ onBack: back }); } };

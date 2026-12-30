@@ -34,8 +34,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.eval import astrbot_stub  # noqa: E402
 
 # PLAN 3.13.1：只把含开头块/召回块外壳的 chat_side_total 从 2000 放宽到
-# 2400；chat_total 仍是 3.8.8 的 2000。开头块里新增的悄悄话状态段算在
-# chat_side_total 里。
+# 2400；chat_total 仍是 3.8.8 的 2000。
 CHAT_LIMIT = 2000
 CHAT_SIDE_LIMIT = 2400
 
@@ -150,24 +149,15 @@ def _index_shell(injection_mod, prompts) -> int:
 
     build_opening_block 的占位留言板不经过 render_board_notices，量不到
     “# 留言板”和“其余告示只列标题…”；人物档案区也只在有档案时出现。
-    私聊开头块的悄悄话状态段（PLAN 3.13.3）也常驻，取最长的一种状态算；
     self.md 的“# 我自己”标题在私聊和群聊开头块都出现（PLAN 3.13.4）；
     今天/昨天日记文件段的标题与两行固定前缀（PLAN 3.13.5）同样计入；
     具体的文件名、作用域前缀与顿号属于记忆数据，不计入固定外壳。
     这里把真实开头块可能出现的固定文本都算进来，取最大值。
     """
-    status = max(
-        (
-            injection_mod.whisper_status_text(state)
-            for state in injection_mod.WHISPER_STATE_TEXTS
-        ),
-        key=len,
-    )
     block = injection_mod.build_opening_block(
         "X",
         "Y",
         now=0.0,
-        whisper_status=status,
         self_profile="W",
         journal_files="J",
     )

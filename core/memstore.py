@@ -6,7 +6,7 @@
 三层作用域（PLAN 3.8.3）：
     board/              —— 留言板：所有机器人的所有会话都能读，管理员写
     notebook/<平台ID>/  —— 小本本：这台机器人的所有群聊和私聊
-    whisper/<会话>/     —— 悄悄话：只有这段对话（私聊的这个人 / 这个群）
+    whisper/<平台>/     —— 悄悄话：同一机器人所有私聊与群聊共用
 
 索引自动注入通道有 200 行 / 25KB 上限。超过时不再从底部截断：先整块丢
 日记，再按最近一次用到的时间从旧到新丢非日记条目（没有使用统计的按
@@ -85,7 +85,7 @@ SCOPE_LABELS = {
 }
 # 留言板告示的署名长度上限（"<请求人>（由 <机器人> 代发）"也够用）
 MAX_SIGNATURE_CHARS = 100
-# 被拒绝的写入在审计里的动作名（PLAN 3.13.3：悄悄话授权不足的拒绝也要留档）
+# 被拒绝的写入在审计里的动作名
 AUDIT_DENIED = "deny"
 
 
@@ -3371,7 +3371,7 @@ class MemoryStore:
         return self._subdirs(SCOPE_NOTEBOOK)
 
     def whisper_scope(self, session_key: str) -> ScopeStore:
-        """一段对话的悄悄话：私聊就是机器人和这个人，群聊就是这个群。"""
+        """同一机器人的私聊和群聊共用的悄悄话分类。"""
         return self._scope(
             self.base_dir / SCOPE_WHISPER / safe_key(session_key), SCOPE_WHISPER
         )

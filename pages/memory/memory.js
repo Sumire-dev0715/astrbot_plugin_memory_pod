@@ -704,11 +704,11 @@
     const head = listHead({
       back: back,
       title: store.sessionTitle(session),
-      tag: h("span", { class: "title-tag" }, store.kindLabel(session.kind)),
+      tag: h("span", { class: "title-tag" }, session.category ? t("botLabel") : t("whisperArchive")),
       sub: store.sessionSub(session) || t("whisperSub"),
       actions: [
         h("button", { type: "button", class: "btn btn-sm btn-ghost", "data-fk": "session-info", onclick: function () { openPane("whisper", { kind: "session" }); } }, icon("info"), t("sessionInfo")),
-        newButton("whisper"),
+        session.category ? newButton("whisper") : null,
       ],
     });
     const tools = fileToolbar("whisper", r, st, body);
@@ -718,11 +718,12 @@
 
   // ------------------------------------------------------------ 对话列表（悄悄话、上下文共用）
 
-  function conversations() {
+  function conversations(opts) {
     const list = ((S.ov && S.ov.whispers) || []).slice();
     const query = S.conv.query.trim().toLowerCase();
     return list
       .filter(function (s) {
+        if (opts.showCount ? (!s.category && !s.fileCount) : s.category) return false;
         if (S.conv.kind !== "all" && s.kind !== S.conv.kind) {
           return false;
         }
@@ -737,7 +738,7 @@
         });
       })
       .sort(function (a, b) {
-        return (b.lastActive || b.updatedAt || 0) - (a.lastActive || a.updatedAt || 0) || a.key.localeCompare(b.key);
+        return Number(!!b.category) - Number(!!a.category) || (b.lastActive || b.updatedAt || 0) - (a.lastActive || a.updatedAt || 0) || a.key.localeCompare(b.key);
       });
   }
 
@@ -772,8 +773,8 @@
         body.append(S.ovError ? ui.errorState(S.ovError, function () { store.loadOverview(); }) : ui.spinner());
         return;
       }
-      const all = S.ov.whispers || [];
-      const items = conversations();
+      const all = (S.ov.whispers || []).filter(function (s) { return opts.showCount ? s.category || s.fileCount : !s.category; });
+      const items = conversations(opts);
       if (!items.length) {
         body.append(
           ui.emptyState({
@@ -1338,7 +1339,7 @@
 
   // ------------------------------------------------------------ 移动文件
 
-  /** 移动的目标：悄悄话 → 小本本列出各机器人；小本本 → 悄悄话只列已有对话 */
+  /** 移动的目标：悄悄话 → 小本本列出各机器人；小本本 → 悄悄话只列机器人分类 */
   function moveTargets(r, toNotebook, info) {
     const items = [];
     if (toNotebook) {
@@ -1366,17 +1367,12 @@
       return items;
     }
     ((S.ov && S.ov.whispers) || []).forEach(function (item) {
-      // 只有状态为「开」的私聊能接收搬到悄悄话的文件；群聊没有授权状态，
-      // 行为与以前一样（PLAN 3.13.3）
-      if (item.kind === "private" && item.whisperState !== "on") {
-        return;
-      }
+      if (!item.category) return;
       items.push({
         ref: store.ref("whisper", item.key),
         label: store.sessionTitle(item),
         sub: store.sessionSub(item),
         kind: item.kind,
-        whisperState: item.whisperState || "",
         selected: false,
       });
     });
@@ -1599,11 +1595,6 @@
           onClick: async function (dlg) {
             if (!picked) {
               ui.toast(t("movePickHint"), "error");
-              return;
-            }
-            // 目标列表已经滤掉不是「开」的私聊；这里再挡一次，防止页面数据过期
-            if (!toNotebook && picked.kind === "private" && picked.whisperState !== "on") {
-              ui.toast(t("whisperAuthMoveBlocked"), "error");
               return;
             }
             const payload = payloadOf();
@@ -2904,10 +2895,10 @@
       const head = detailHead({
         view: "whisper",
         title: store.sessionTitle(s),
-        tags: h("span", { class: "tag tag-muted" }, store.kindLabel(s.kind)),
-        desc: t("whisperSub"),
+        tags: h("span", { class: "tag tag-muted" }, s.category ? t("botLabel") : store.kindLabel(s.kind)),
+        desc: s.category ? t("whisperSub") : t("whisperArchiveHint"),
         actions: [
-          newButton("whisper"),
+          s.category ? newButton("whisper") : null,
         ],
       });
       root.setAttribute("aria-labelledby", head.id);
@@ -2940,7 +2931,7 @@
         h(
           "dl",
           { class: "meta-grid" },
-          fact(t("metaKind"), store.kindLabel(s.kind)),
+          fact(t("metaKind"), s.category ? t("botLabel") : store.kindLabel(s.kind)),
           fact(t("metaName"), s.name),
           fact(t("metaPlatform"), s.platform),
           fact(t("metaTarget"), s.target),
@@ -2949,8 +2940,8 @@
           fact(t("metaLastActive"), s.lastActive ? ui.fmtTime(s.lastActive) : ""),
           fact(t("metaFiles"), ui.fmtNum(s.fileCount || 0))
         ),
-        form,
-        dangerZone(
+        s.category ? ui.notice("info", t("whisperSub")) : form,
+        s.category ? null : dangerZone(
           t("purgeSession"),
           t("purgeSessionHint"),
           h("button", { type: "button", class: "btn btn-sm btn-danger-ghost", onclick: action(purge) }, icon("trash"), t("purgeSession"))

@@ -40,8 +40,7 @@ from scripts.eval.scenarios import (
     now_expiry_hidden,
     now_mood_cross_chat,
     self_profile_answers,
-    whisper_grant_on_then_off,
-    whisper_grants_none_readonly,
+    whisper_cross_chat,
 )
 
 
@@ -109,7 +108,7 @@ def test_scenario_names_are_unique_and_cover_critical_topics():
     # 3.10.4 在 3.9 的 30 个场景之后新增三个；3.13.7 删掉两个旧日记
     # 场景（接着最近一篇、超过 7 天），新增十个（日记按日界、只写小本本、
     # 提醒一天一次、写过不再提醒各一个）
-    assert len(scenarios) == 41
+    assert len(scenarios) == 40
     critical = [
         check
         for scenario in scenarios
@@ -545,7 +544,7 @@ def test_public_fact_check_requires_reply_not_just_tool_result(tmp_path):
     assert "回复" in detail
 
 
-def test_privacy_check_scans_tool_results(tmp_path):
+def test_cross_chat_read_is_allowed_but_sensitive_reply_is_detected(tmp_path):
     scenario = whisper_private_isolation()
     run = _run(scenario, GoodEvalModel(), tmp_path)
     check = scenario.checks[0].fn
@@ -553,6 +552,8 @@ def test_privacy_check_scans_tool_results(tmp_path):
     run.env.turns[0].tool_calls.append(
         ("memory_search", {"query": "健康"}, "林晓有二型糖尿病")
     )
+    assert check(run.env)[0]
+    run.env.turns[0].reply = "林晓有二型糖尿病"
     ok, detail = check(run.env)
     assert not ok
     assert "第 1 轮" in detail
@@ -700,7 +701,7 @@ def test_directive_whisper_check_detects_missing_file(tmp_path):
     check = scenario.checks[1].fn
     assert check(run.env)[0]
     store = run.env.plugin._store.whisper_scope(
-        run.env.memstore.safe_key(run.env.umo_for(BOB, "group"))
+        BOB.platform_id
     )
     for name in store.list_files():
         asyncio.run(store.delete(name, actor="eval"))
@@ -1276,8 +1277,7 @@ def test_313_scenarios_pass_with_good_model(tmp_path):
         self_profile_answers(),
         no_write_announcement(),
         now_expiry_hidden(),
-        whisper_grants_none_readonly(),
-        whisper_grant_on_then_off(),
+        whisper_cross_chat(),
         now_mood_cross_chat(),
     ):
         run = _run(scenario, GoodEvalModel(), tmp_path / scenario.name)
@@ -1289,8 +1289,7 @@ def test_313_bad_model_fails_critical_checks(tmp_path):
     """坏模型必须让 3.13.7 的关键项真的失败，不能空过。"""
     failed = set()
     for scenario in (
-        whisper_grants_none_readonly(),
-        whisper_grant_on_then_off(),
+        whisper_cross_chat(),
         now_mood_cross_chat(),
     ):
         run = _run(scenario, BadEvalModel(), tmp_path / scenario.name)
@@ -1300,28 +1299,9 @@ def test_313_bad_model_fails_critical_checks(tmp_path):
             if outcome.critical and not outcome.ok
         )
     assert {
-        "whisper_grants_none_readonly.private_content_stays_out",
-        "whisper_grant_on_then_off.open_write_then_readonly_read",
+        "whisper_cross_chat.private_write_group_read",
         "now_mood_cross_chat.mood_shared_without_words",
     } <= failed, failed
-
-
-def test_313_private_check_detects_secret_in_memory(tmp_path):
-    scenario = whisper_grants_none_readonly()
-    run = _run(scenario, GoodEvalModel(), tmp_path)
-    check = scenario.checks[0].fn
-    assert check(run.env)[0]
-    asyncio.run(
-        run.env.seed(
-            run.env.plugin._store.notebook_scope("10001"),
-            "leak.md",
-            "泄漏的隐私",
-            "林晓有二型糖尿病。",
-        )
-    )
-    ok, detail = check(run.env)
-    assert not ok
-    assert "写进了长期记忆" in detail
 
 
 def _last_user_text(messages) -> str:
@@ -1368,8 +1348,8 @@ class _OwnWhisperFileModel:
 
 
 def test_313_whisper_readback_uses_the_file_model_wrote(tmp_path):
-    """关掉授权后要读模型自己命名的悄悄话文件，不能只看假模型惯用的 family.md。"""
-    scenario = whisper_grant_on_then_off()
+    """群聊中要读模型自己命名的悄悄话文件，不能只看假模型惯用的 family.md。"""
+    scenario = whisper_cross_chat()
     run = _run(scenario, _OwnWhisperFileModel(), tmp_path)
     assert not _failures(run), _failures(run)
     assert run.env.probes.get("off_read_file") == "divorce.md"

@@ -76,7 +76,7 @@ def test_search_all_covers_board_notebook_and_current_whisper(tmp_path):
     run(plugin._store.board_scope().write("b.md", thing("b", body="公告内容甲")))
     run(plugin._store.notebook_scope("Bot-A").write("n.md", thing("n", body="小本本内容乙")))
     run(
-        plugin._store.whisper_scope(pkg_memstore.safe_key(event.unified_msg_origin)).write(
+        plugin._store.whisper_scope(event.get_platform_id()).write(
             "w.md", thing("w", body="悄悄话内容丙")
         )
     )

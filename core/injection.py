@@ -22,7 +22,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import memstore, origin, prompts, whisper_state
+from . import memstore, origin, prompts
 
 # 单条记忆注入的字符上限与整块上限：注入是辅助通道，不能挤占对话本身
 FILE_CHARS = 3000
@@ -38,18 +38,6 @@ JOURNAL_HEADING = "# 日记文件"
 JOURNAL_TODAY_PREFIX = "今天："
 JOURNAL_YESTERDAY_PREFIX = "昨天："
 JOURNAL_SEP = "、"
-# 私聊开头块里写明当前会话的悄悄话状态（PLAN 3.13.3）：让她写之前就知道
-WHISPER_STATE_HEADING = "# 这段对话的悄悄话"
-WHISPER_STATE_TEXTS = {
-    whisper_state.STATE_ON: "状态：开。可以读写这段私聊的悄悄话。",
-    whisper_state.STATE_READONLY: (
-        "状态：只读。以前写下的悄悄话可以读、会被召回；不能新建、修改或删除。"
-    ),
-    whisper_state.STATE_NONE: (
-        "状态：无。这段私聊没有悄悄话层；私密内容不写进长期记忆，"
-        "只留在这段对话里。"
-    ),
-}
 # 留言板全文的总字数上限；超出的告示只列标题
 BOARD_LIMIT_CHARS = 2000
 
@@ -272,17 +260,6 @@ def render_board_notices(
     return "\n\n".join(lines)
 
 
-def whisper_status_text(state: str) -> str:
-    """私聊开头块里的悄悄话状态段；群聊或不认识的状态返回空串。
-
-    状态是「开 / 只读 / 无」之一，模型据此决定能不能把内容写进悄悄话。
-    """
-    text = WHISPER_STATE_TEXTS.get(str(state or "").strip().lower(), "")
-    if not text:
-        return ""
-    return f"{WHISPER_STATE_HEADING}\n{text}"
-
-
 def self_profile_text(content: str | None, limit: int = FILE_CHARS) -> str:
     """self.md 在开头块里的正文：去掉 frontmatter，超过单条上限时头尾瘦身。
 
@@ -313,16 +290,13 @@ def build_opening_block(
     notebook_index: str,
     profiles: list[MemoryView] | None = None,
     now: float | None = None,
-    whisper_status: str = "",
     self_profile: str = "",
     journal_files: str = "",
 ) -> str | None:
-    """拼开头块。私聊可传授权登记、小本本日记文件名和发送者档案。"""
+    """拼开头块。私聊可传小本本日记文件名和发送者档案。"""
     sections: list[str] = []
     if self_profile.strip():
         sections.append(f"{SELF_HEADING}\n{self_profile.strip()}")
-    if whisper_status.strip():
-        sections.append(whisper_status.strip())
     if journal_files.strip():
         sections.append(f"{JOURNAL_HEADING}\n{journal_files.strip()}")
     if board.strip():

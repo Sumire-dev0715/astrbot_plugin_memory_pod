@@ -31,7 +31,6 @@ from . import (
     origin,
     recall,
     self_profile,
-    whisper_state,
     writer,
 )
 
@@ -100,7 +99,7 @@ async def memory_read(
     origin_note = ""
     if scope == memstore.SCOPE_NOTEBOOK:
         origin_note = origin.note(
-            f"{scope}/{file}", doc.origin, origin.session_hash(umo)
+            f"{scope}/{file}", doc.origin, origin.session_hash(getattr(event, "memory_source_umo", umo))
         )
     content = origin.annotate(
         origin.strip_from_frontmatter(content), origin_note
@@ -141,14 +140,8 @@ def _can_restore(
     """读取已遗忘文件时能否顺手恢复在册。
 
     留言板是管理员的内容；人物档案只有本人或管理员能动；其他记忆
-    读取即恢复。规则与写入层一致（PLAN 3.8.3 第 2、3 条）。悄悄话
-    恢复会改动这段悄悄话的内容，状态不是「开」时只读遗忘副本、不恢复
-    （3.13.3：只读不能新建、修改、删除；群聊悄悄话不受限制）。
+    读取即恢复。规则与写入层一致。
     """
-    if scope == memstore.SCOPE_WHISPER and plugin._whisper_grant_state(
-        event
-    ) not in ("", whisper_state.STATE_ON):
-        return False
     admin = plugin._is_admin_event(event)
     if scope == memstore.SCOPE_BOARD:
         return admin
@@ -232,7 +225,7 @@ async def memory_search(
     now = time.time()
     tz = plugin.expiry_timezone()
     umo = str(getattr(event, "unified_msg_origin", "") or "")
-    current_session = origin.session_hash(umo)
+    current_session = origin.session_hash(getattr(event, "memory_source_umo", umo))
 
     def expired(label: str, hit: insights.SearchHit) -> bool:
         # 只有留言板有到期日；过期的告示仍能搜到，结果里标注（PLAN 3.9.2）

@@ -1,4 +1,4 @@
-"""把同一 QQ 机器人的文字私聊交给一个 AstrBot 原生会话。"""
+"""把同一 QQ 机器人的文字消息交给一个 AstrBot 原生会话。"""
 
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ class MemoryEvent:
     def __init__(self, inner, original):
         self.inner = inner
         self.original = original
+        self.memory_source_umo = original.unified_msg_origin
 
     def __getattr__(self, name):
         if name in {
@@ -94,18 +95,30 @@ class SharedContext:
     def __init__(self, state_dir: Path):
         self.path = state_dir / "shared_context.json"
         self.enabled: set[str] = set()
+        self.groups: dict[str, list[str]] = {}
         self.pending: dict = {}
         self._locks = defaultdict(asyncio.Lock)
         self._tasks = set()
         self._closed = False
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                groups = data.get("groups")
+                if isinstance(groups, dict):
+                    self.groups = {
+                        pid: ids
+                        for pid, ids in groups.items()
+                        if isinstance(ids, list)
+                        and all(isinstance(i, str) and i for i in ids)
+                    }
+                data = data.get("enabled")
+            # 2.6.0-dev.3 只存开启私聊的平台列表，不擅自加入群聊。
             if isinstance(data, list):
                 self.enabled = {p for p in data if isinstance(p, str) and p}
         except FileNotFoundError:
             pass
         except (ValueError, OSError):
-            logger.warning(LOG_PREFIX + "共享私聊开关读取失败，默认关闭")
+            logger.warning(LOG_PREFIX + "共享上下文开关读取失败，默认关闭")
 
     def options(self, plugin) -> list[dict]:
         ids = set(self.enabled)
@@ -116,33 +129,55 @@ class SharedContext:
                     ids.add(meta.id)
             except Exception:  # noqa: BLE001 - 单个适配器未就绪不影响其他平台
                 logger.debug(LOG_PREFIX + "读取平台信息失败", exc_info=True)
-        return [{"platform": p, "enabled": p in self.enabled} for p in sorted(ids)]
+        return [
+            {
+                "platform": p,
+                "enabled": p in self.enabled,
+                "groups": self.groups.get(p, []),
+            }
+            for p in sorted(ids)
+        ]
 
     def _check_idle(self, platform):
         if self._locks[platform].locked() or any(
             e.get_platform_id() == platform for e in self.pending.values()
         ):
-            raise ValueError("这台机器人正在处理共享私聊，请稍后再试")
+            raise ValueError("这台机器人正在处理共享上下文，请稍后再试")
 
     async def restart(self, plugin, platform: str):
         self._check_idle(platform)
         if platform not in self.enabled:
-            raise ValueError("请先开启这台机器人的共享私聊")
+            raise ValueError("请先开启这台机器人的共享上下文")
         async with self._locks[platform]:
             await plugin.context.conversation_manager.new_conversation(
                 address(platform), platform_id=platform
             )
 
-    def configure(self, platform: str, enabled: bool):
+    def configure(self, platform: str, enabled: bool, groups: list[str] | None = None):
         self._check_idle(platform)
+        selected = self.groups.copy()
+        if groups is not None:
+            if not isinstance(groups, list) or any(
+                not isinstance(g, str)
+                or not g
+                or len(g) > 128
+                or not all(c.isalnum() or c in "-_" for c in g)
+                for g in groups
+            ):
+                raise ValueError("请填入完整的群号或群 ID")
+            selected[platform] = sorted(set(groups))
         updated = self.enabled | {platform} if enabled else self.enabled - {platform}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps(sorted(updated), ensure_ascii=False), encoding="utf-8"
+            json.dumps(
+                {"enabled": sorted(updated), "groups": selected}, ensure_ascii=False
+            ),
+            encoding="utf-8",
         )
         tmp.replace(self.path)
         self.enabled = updated
+        self.groups = selected
 
     async def handle(self, plugin, event):
         if (
@@ -155,7 +190,6 @@ class SharedContext:
         if (
             pid not in self.enabled
             or event.get_platform_name() not in QQ
-            or not event.is_private_chat()
             or not event.get_sender_id()
             or is_shared(event.unified_msg_origin)
             or event.is_stopped()
@@ -163,7 +197,23 @@ class SharedContext:
             or event.get_extra("action_type")
             or event.get_extra("handlers_parsed_params")
             or not event.message_obj.message
-            or any(part.type != "Plain" for part in event.message_obj.message)
+        ):
+            return
+        group = not event.is_private_chat()
+        if group:
+            gid = str(getattr(event.message_obj, "group_id", "") or "")
+            if (
+                not event.unified_msg_origin.startswith(f"{pid}:GroupMessage:")
+                or not gid
+                or gid not in self.groups.get(pid, [])
+            ):
+                return
+        # 沿用 AstrBot 的唤醒规则。群里的 @机器人 属于寻址，其他富媒体留给原流程。
+        parts = event.message_obj.message
+        if not any(p.type == "Plain" for p in parts) or any(
+            p.type != "Plain"
+            and not (group and p.type == "At" and str(p.qq) == str(event.get_self_id()))
+            for p in parts
         ):
             return
         text = input_text(event, plugin._astrbot_config(event.unified_msg_origin))
@@ -210,7 +260,7 @@ class SharedContext:
             result = await run.result()
             if result.status.value != "completed":
                 logger.warning(
-                    LOG_PREFIX + f"共享私聊未完成：{pid} {result.status.value}"
+                    LOG_PREFIX + f"共享上下文未完成：{pid} {result.status.value}"
                 )
                 return
             reply = "".join(q.text for q in result.content if q.type == "plain")
@@ -221,7 +271,7 @@ class SharedContext:
                 await run.cancel()
             raise
         except Exception:  # noqa: BLE001 - 模型和平台异常统一在此结束本轮
-            logger.exception(LOG_PREFIX + f"共享私聊处理失败：{pid}")
+            logger.exception(LOG_PREFIX + f"共享上下文处理失败：{pid}")
 
     async def close(self):
         self._closed = True

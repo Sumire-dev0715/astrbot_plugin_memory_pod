@@ -424,6 +424,9 @@ def label_sender(
     )
     if not tag:
         return
+    if getattr(event, "memory_source_umo", None):
+        place = "群聊 " + origin.session_hash(info.umo) if info.is_group else "私聊"
+        tag = tag[:-1] + "｜" + place + "]"
     first_line, sep, rest = prompt.partition("\n")
     if first_line == tag:
         # 同一请求被重复处理时不叠加标注；正文其余部分仍要把伪造的
@@ -461,7 +464,7 @@ async def index_block(
     *,
     record_usage: bool = False,
 ) -> str | None:
-    """开头块读取留言板和小本本。私聊可显示发送者档案、日记文件名与授权登记。
+    """开头块读取留言板和小本本。私聊可显示发送者档案、日记文件名。
 
     快照在对话切换、历史开头变化、相关记忆改动、身份变化或跨天时刷新。
     contexts 用来记下历史开头指纹，record_usage 只在实际发给模型时置真。
@@ -470,9 +473,6 @@ async def index_block(
     now = time.time()
     tz = plugin.expiry_timezone()
     private = plugin._is_private_event(event)
-    grant = (
-        plugin._whisper_grant_state(event, migrate_legacy=False) if private else ""
-    )
     # 跨天或跨过日界后第一轮重建快照：留言板告示按日历日期判断到期，
     # 日记的今天/昨天与日记提醒按日界算（PLAN 3.13.5）。历史开头指纹
     # 只在调用方给了 contexts 时参与判断。
@@ -489,7 +489,6 @@ async def index_block(
         tz=tz,
         day_start_hour=start_hour,
         pin_key=pin_key,
-        whisper_grant=grant,
     ):
         if record_usage:
             # 钉在开头块的档案与留言板每轮都真的发给了模型，使用统计也要记；
@@ -518,7 +517,7 @@ async def index_block(
         self_text = injection.self_profile_text(self_content)
     # 索引行也要注明来源：小本本在别的对话里写下的条目，在这个会话的
     # 开头块里不能看起来像本地记录（PLAN 3.9.1 第 4 条）
-    current_session = origin.session_hash(umo)
+    current_session = origin.session_hash(getattr(event, "memory_source_umo", umo))
     notebook_headers = await asyncio.to_thread(notebook_scope.headers)
     notebook_index = injection.annotate_index(
         notebook_snap.text,
@@ -544,7 +543,6 @@ async def index_block(
         notebook_index,
         profiles,
         now,
-        whisper_status=injection.whisper_status_text(grant),
         self_profile=self_text,
         journal_files=journal_files,
     )
@@ -553,7 +551,6 @@ async def index_block(
     rt.index_day = today
     rt.index_journal_day = journal_today
     rt.index_pin_key = pin_key
-    rt.index_whisper_grant = grant
     rt.index_pinned = pinned
     if contexts is not None:
         head = context_stats.history_head(contexts)
@@ -706,7 +703,7 @@ async def pinned_profiles(
         memstore.parse_stamp(memstore.parse_memory(content).updated)
         or store.mtime(name)
         or 0.0,
-        current_session=origin.session_hash(umo),
+        current_session=origin.session_hash(getattr(event, "memory_source_umo", umo)),
         now=time.time(),
     )
     return [view], {view.ref: history.content_sha1(content)}
@@ -781,7 +778,7 @@ async def recall_message(
         # 关闭召回就什么都不做：不恢复已遗忘的身份文件，也不额外注入块
         return None
     try:
-        # 只召回小本本与当前这段对话的悄悄话；别的对话的悄悄话不在候选里
+        # 两个分类都按机器人召回，跨窗口标明来源。
         scopes: list[tuple[str, memstore.ScopeStore]] = [
             (memstore.SCOPE_NOTEBOOK, plugin._notebook_scope(event)),
             (memstore.SCOPE_WHISPER, plugin._whisper_scope(umo)),
@@ -824,7 +821,7 @@ async def recall_message(
             ),
             extra_items=updates,
             indexed_refs=rt.index_refs if rt is not None else None,
-            current_session=origin.session_hash(umo),
+            current_session=origin.session_hash(getattr(event, "memory_source_umo", umo)),
         )
         # 被召回就算用到：使用统计是遗忘与整理的依据；快照后更新、本轮
         # 实际附上的档案同样算用到
@@ -890,7 +887,7 @@ async def restore_identities(
 ) -> None:
     """身份必选的人物档案被遗忘后，这个人又出现时先恢复再建开头块。
 
-    小本本档案可用于开头块和召回。当前私聊的悄悄话档案仅用于独立召回。
+    小本本档案可用于开头块和召回。悄悄话档案按关键词召回。
     """
     if not plugin._forgetting_on():
         return
@@ -900,7 +897,6 @@ async def restore_identities(
     )
     if not forced:
         return
-    private = bool(pin_profile_key(event))
     scopes = [
         (memstore.SCOPE_NOTEBOOK, plugin._notebook_scope(event)),
         (memstore.SCOPE_WHISPER, plugin._whisper_scope(umo)),
@@ -909,7 +905,7 @@ async def restore_identities(
         scopes,
         forced,
         plugin._event_actor(event),
-        whisper_name=f"user-{sender_id}.md" if private and sender_id else "",
+        whisper_name=f"user-{sender_id}.md" if sender_id else "",
         audit=await plugin._audit_context(event),
     )
     if any(label == memstore.SCOPE_NOTEBOOK for label, _ in restored):
@@ -925,8 +921,7 @@ async def remember_identity(
 ) -> list[tuple[str, str]]:
     """把已遗忘的身份必选档案恢复回在册，返回恢复的 (作用域, 文件名)。
 
-    小本本用 forced（发送者、被 @ 的人、正文里的数字 ID）；悄悄话只在
-    私聊里恢复发送者本人的档案，避免群聊把别人的悄悄话档案翻出来。
+    小本本用 forced（发送者、被 @ 的人、正文里的数字 ID）；悄悄话在群聊和私聊里都恢复发送者本人的档案。
     """
     restored: list[tuple[str, str]] = []
     for label, store in scopes:

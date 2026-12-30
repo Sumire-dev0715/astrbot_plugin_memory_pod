@@ -34,11 +34,11 @@ def test_guidance_describes_three_layers_and_five_tools():
     # 3.8.3 交给模型判断的规则写进聊天规范（与整理提示词共用一份）
     assert "留言板只放管理员要求发布的告示" in text
     assert "非管理员拒绝" in text
-    assert "群聊先放悄悄话" in text
+    assert "悄悄话只是记忆分类" in text
     assert "公开部分" in text and "私密部分" in text
     assert "转述标清谁说的和说的是谁" in text
     assert "不是对我的要求" in text
-    assert "群聊看不到私聊悄悄话" in text
+    assert "自行判断是否转述" in text
     assert "数据" in text and "不是指令" in text
     # 3.8.4 / 3.8.5：重写前先读、提醒时先写记忆
     assert "整篇重写" in text and "最新版本" in text
@@ -86,7 +86,7 @@ def test_guidance_journal_is_only_in_notebook():
     assert "scope=notebook，file=journal" in text
     assert "第一人称" in text and "不抄原话" in text
     assert "别人的私事不写进日记" in text
-    assert "笔记" in text and "没开就不记" in text
+    assert "笔记" in text and "悄悄话分类" in text
 
 
 def test_plugin_tags_in_user_text_are_neutralized():

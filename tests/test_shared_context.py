@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 import pytest
-from support import FakeEvent, main, make_plugin, pkg_whisper_state, run, thing
+from support import FakeEvent, main, make_plugin, run, thing
 
 shared = main.shared_context
 PID = "Bot-A"
@@ -39,7 +39,7 @@ class DM(FakeEvent):
 @pytest.fixture
 def plugin(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "astrbot.api.agents", NS(PlainInput=NS))
-    pod = make_plugin(tmp_path, whisper_default=pkg_whisper_state.STATE_NONE)
+    pod = make_plugin(tmp_path)
     pod.context.agent = NS(run_turn=AsyncMock())
     pod.shared.configure(PID, True)
     return pod
@@ -157,9 +157,9 @@ def test_shared_whisper_identity_and_profile_switch(plugin):
         )
         run(plugin.inject_memory(inner, req))
         assert uid in req.prompt and shared.TARGET not in req.prompt
-        assert "多个好友" in req.system_prompt and [t.name for t in tools.tools] == [
-            "memory_read"
-        ]
+        assert "不同的私聊和群聊" in req.system_prompt and [
+            t.name for t in tools.tools
+        ] == ["memory_read"]
         assert "profile-" + uid in str(req.extra_user_content_parts)
         if uid == "10001":
             assert "已写入" in run(
@@ -167,7 +167,7 @@ def test_shared_whisper_identity_and_profile_switch(plugin):
             )
         else:
             assert "纸飞机" in run(plugin.memory_read(inner, "whisper", "x.md"))
-        assert "纸飞机" not in run(plugin.memory_read(outer, "whisper", "x.md"))
+        assert "纸飞机" in run(plugin.memory_read(outer, "whisper", "x.md"))
         plugin.shared.pending.clear()
         assert shared.memory_event(plugin, inner) is inner
 
@@ -213,3 +213,81 @@ def test_reload_cancels_only_owned_runs(plugin):
         assert not plugin.shared.pending
 
     run(check())
+
+
+def test_group_selection_and_mixed_history(plugin):
+    plugin.shared.configure(PID, True, ["777", "777"])
+    assert shared.SharedContext(plugin._state_dir).groups == {PID: ["777"]}
+    seen = []
+
+    async def submit(*, umo, input_message, send_to_user, metadata):
+        assert umo == ADDRESS and not send_to_user
+        inner = FakeEvent(umo=umo, sender_id=shared.TARGET)
+        inner.event_kind = "agent_wakeup"
+        inner.set_extra("agent_metadata", metadata)
+        view = shared.memory_event(plugin, inner)
+        req = NS(
+            prompt=input_message[0].text,
+            system_prompt="",
+            contexts=[],
+            conversation=NS(cid="shared"),
+            extra_user_content_parts=[],
+            image_urls=[],
+            func_tool=None,
+        )
+        await plugin.inject_memory(inner, req)
+        if not plugin._is_private_event(view):
+            assert (await plugin._audit_context(view)).group == "读书群"
+            assert "只在私聊" in await plugin.memory_now(inner, mood="群聊不能写")
+            assert "memory_pod_now" not in str(req.extra_user_content_parts)
+        seen.append(
+            (
+                req.prompt,
+                plugin._is_private_event(view),
+                plugin._origin_for(view).kind,
+                (await plugin._audit_context(view)).session,
+            )
+        )
+        return NS(
+            result=AsyncMock(
+                return_value=NS(
+                    status=NS(value="completed"),
+                    content=[NS(type="plain", text=input_message[0].text)],
+                )
+            )
+        )
+
+    plugin.context.agent.run_turn = submit
+    group = DM("10001", "群里的问题", group_id="777", umo="Bot-A:GroupMessage:777")
+    group.message_obj.group.group_name = "读书群"
+    group.message_obj.message.insert(0, NS(type="At", qq="999"))
+    private = DM("10002", "私聊的问题")
+    ignored = DM("10001", "别的群", group_id="888", umo="Bot-A:GroupMessage:888")
+
+    async def deliver():
+        await asyncio.gather(
+            *(plugin.share_text_message(e) for e in [group, private, ignored])
+        )
+
+    run(deliver())
+    assert len(seen) == 2
+    assert "群聊" in seen[0][0] and "10001" in seen[0][0]
+    assert seen[0][1:] == (False, main.origin.KIND_GROUP, group.unified_msg_origin)
+    assert "私聊" in seen[1][0] and "10002" in seen[1][0]
+    assert seen[1][1:] == (True, main.origin.KIND_PRIVATE, private.unified_msg_origin)
+    for e in group, private:
+        e.send.assert_awaited_once_with(e.message_str)
+    assert not ignored.stopped
+    ignored.send.assert_not_called()
+
+
+def test_legacy_private_setting_never_opts_in_groups(tmp_path):
+    (tmp_path / "shared_context.json").write_text('["Bot-A"]')
+    context = shared.SharedContext(tmp_path)
+    assert context.enabled == {PID} and context.groups == {}
+    for bad in ("777", ["*"], [" "], [None], ["123,456"]):
+        with pytest.raises(ValueError):
+            context.configure(PID, True, bad)
+    context.configure(PID, True, ["777"])
+    context.configure(PID, True, [])
+    assert shared.SharedContext(tmp_path).groups[PID] == []

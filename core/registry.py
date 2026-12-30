@@ -81,7 +81,7 @@ def resolve_private_key(
     目录名还原不出真平台（"Bot-深海小鲸" 会变成 "Bot-____"）。先按固定
     格式拼回 UMO 并用 safe_key 核对哈希；核对不上时，用 ``platforms``
     （当前配置里的机器人平台 ID）逐个与还原出的会话 ID 拼回去比哈希。
-    都对不上返回空平台，调用方按无法识别处理，不能拿猜出来的平台写授权。
+    都对不上返回空平台，调用方按无法识别处理，不按猜测的平台归并文件。
     """
     from .memstore import safe_key
 
@@ -89,12 +89,13 @@ def resolve_private_key(
     umo = umo_from_key(key)
     if umo and safe_key(umo) == key:
         return platform, kind, target
-    if kind == KIND_PRIVATE and target:
+    if kind in (KIND_PRIVATE, KIND_GROUP) and target:
+        message = "FriendMessage" if kind == KIND_PRIVATE else "GroupMessage"
         for candidate in platforms:
             candidate = str(candidate or "").strip()
             if not candidate:
                 continue
-            if safe_key(f"{candidate}:FriendMessage:{target}") == key:
+            if safe_key(f"{candidate}:{message}:{target}") == key:
                 return candidate, kind, target
     return "", kind, target
 
